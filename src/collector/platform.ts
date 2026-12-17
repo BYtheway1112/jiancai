@@ -16,13 +16,13 @@ export function context(platform:Platform):Context|undefined {
  id=platform==='xhs'?u.pathname.match(/\/user\/profile\/([\da-f]{24})\/?$/)?.[1]:u.pathname.match(/\/user\/(MS4w[^/?]+)/)?.[1];
  return id?{platform,id,href:u.href,kind:'author'}:undefined;
 }
-export async function collect(c:Context,author?:any):Promise<Post>{
+export async function collect(c:Context,author?:any,mediaOnly=false):Promise<Post>{
  if(c.platform==='xhs'){
   const snap=await rpc<any>('snapshot');let raw=snap?.[c.id]?.note||snap?.[c.id]?.note_card;
   if(!raw){const u=new URL(c.href);const r=await webV1Feed(c.id,u.searchParams.get('xsec_source')||'pc_user',u.searchParams.get('xsec_token')||'');raw=r?.items?.[0]?.note_card;}
   if(!raw||String(raw.note_id||raw.noteId)!==c.id)throw new Error('笔记详情未取得或 ID 不一致，请打开作品后重试');
   const userId=raw.user?.user_id||raw.user?.userId;
-  let warning='';if(!author&&userId){try{author=await webV1UserOtherinfo(userId);}catch{warning='博主扩展信息暂未取得';}}
+  let warning='';if(!mediaOnly&&!author&&userId){try{author=await webV1UserOtherinfo(userId);}catch{warning='博主扩展信息暂未取得';}}
   let p=normalize('xhs',raw,c.href,author);
   if(!p.media.some(m=>m.field!=='笔记封面')){
    // A page snapshot can contain a summary card before the full note arrives.
@@ -41,7 +41,7 @@ export async function collect(c:Context,author?:any):Promise<Post>{
  const raw=resp?.aweme_detail;
  console.info('[简采] 抖音详情',c.id,{接口状态:resp?.status_code,有详情:!!raw,媒体类型:raw?.media_type,图片数:Array.isArray(raw?.images)?raw.images.length:undefined});
  if(!raw||String(raw.aweme_id)!==c.id)throw new Error(`视频详情未取得或 ID 不一致（接口状态 ${resp?.status_code??'无响应'}），请确认登录后重试`);
- let warning='';if(!author&&raw.author?.sec_uid){try{author=(await userProfileOther(raw.author.sec_uid)).user;}catch{warning='达人扩展信息暂未取得';}}
+ let warning='';if(!mediaOnly&&!author&&raw.author?.sec_uid){try{author=(await userProfileOther(raw.author.sec_uid)).user;}catch{warning='达人扩展信息暂未取得';}}
  const p=normalize('dy',raw,c.href,author);if(warning)p.warnings.push(warning);return p;
 }
 export function loaded(c:Context):Context[]{

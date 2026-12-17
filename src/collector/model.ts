@@ -68,7 +68,7 @@ export function normalize(platform:Platform, raw:any, source:string, author?:any
   num('发布时间',raw.time);num('更新时间',raw.last_update_time);put('IP地址',raw.ip_location);
   const images=(raw.image_list||[]).map(xhsImageSource).filter(Boolean); const cover=images[0];put('笔记封面链接',cover);add('笔记封面',cover,'jpg');
   if(video){const v=raw.video;const stream=v?.media?.stream;const track=Object.values(stream||{}).flatMap(group=>Array.isArray(group)?group:[]).filter(t=>t?.master_url).sort((a,b)=>(numberValue(b.size)||0)-(numberValue(a.size)||0))[0];const src=url(track?.master_url)|| (v?.consumer?.origin_video_key?`https://sns-video-bd.xhscdn.com/${v.consumer.origin_video_key}`:undefined);put('笔记视频链接',src);put('笔记视频时长',duration(v?.capa?.duration!==undefined?v.capa.duration*1000:v?.media?.video?.duration));add('笔记视频',src,'mp4',0,numberValue(track?.size));}
-  else {num('图片数量',images.length);put('笔记图片链接',images.join('\n'));images.forEach((x:string,i:number)=>add('笔记图片',x,'jpg',i));}
+  else {if(images.length!==(raw.image_list||[]).length)throw new Error('部分图片地址缺失，请刷新作品后重试');num('图片数量',images.length);put('笔记图片链接',images.join('\n'));images.forEach((x:string,i:number)=>add('笔记图片',x,'jpg',i));}
  } else {
   const u=author||raw.author||{},s=raw.statistics||{},video=raw.video||{}, images=(Array.isArray(raw.images)?raw.images:[]).map(douyinImageSource).filter(Boolean);
   // The API contract marks image posts with the numeric media_type=2. Do not

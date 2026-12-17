@@ -1,3 +1,4 @@
+import {recordHistory} from './history';
 import {fetchPreparedImage} from '../utils/image-fetch';
 import {encodeImageDownloadBytes} from '../utils/image-download';
 import {Post,postType,Value} from './model';
@@ -100,29 +101,52 @@ export function eaglePayload(post:Post,index:number,folderId?:string){
  const name=compactName(`[${key}] ${type}｜${author?author+'｜':''}${title}`);
  return {url:mediaUrl(media.url),name,website:source,tags:eagleTags(post),annotation,...(folderId?{folderId}:{}),headers:{referer:post.platform==='xhs'?'https://www.xiaohongshu.com/':'https://www.douyin.com/'}};
 }
-export async function importEagle(post:Post,folderId:string,expectedLibrary:string){const current=await eagleInfo();if(current.libraryId!==expectedLibrary)throw new Error('Eagle 资源库已切换，请重新选择目标');if(folderId&&!current.folders.some(f=>f.id===folderId))throw new Error('Eagle 文件夹不存在');const media=eagleAssets(post);if(!media.length)throw new Error('没有取得原视频或图片链接');const results:any[]=[];
- for(let i=0;i<media.length;i++){
-  const payload=eaglePayload(post,i,folderId);const marker=`简采来源：${post.platform}-${post.id}-${i+1}\n`;
+export async function importEagle(post:Post,folderId:string,expectedLibrary:string,indices?:number[],force=false){
+ const media=eagleAssets(post);
+ if(!media.length)throw new Error('没有取得原视频或图片链接');
+ const selected=indices===undefined?media.map((_,i)=>i):indices;
+ if(!Array.isArray(selected)||!selected.length||new Set(selected).size!==selected.length||
+    [...selected].some(i=>!Number.isInteger(i)||i<0||i>=media.length)||typeof force!=='boolean')
+  throw new Error('请选择有效的素材序号');
+ const current=await eagleInfo();
+ if(!expectedLibrary||current.libraryId!==expectedLibrary)throw new Error('Eagle 资源库已切换，请重新选择目标');
+ if(folderId&&!current.folders.some(f=>f.id===folderId))throw new Error('Eagle 文件夹不存在');
+ const results:{id:string;reused:boolean;name:string;index:number}[]=[];
+ for(const i of selected){
+  const payload=eaglePayload(post,i,folderId);
+  const key=`${post.platform}-${post.id}-${i+1}`;
+  const marker=`简采来源：${key}\n`;
   const imageAsset=/图片|封面/.test(media[i].field);
-  const formatMarker='简采图片格式：JPG/PNG-v1\n';
-  if(imageAsset)payload.annotation=marker+formatMarker+payload.annotation.slice(marker.length);
-  const find=async()=>{const items=await eagleCall('/api/item/list?limit=100&keyword='+encodeURIComponent(`[${post.platform}-${post.id}-${i+1}]`));return (items||[]).find((x:any)=>!x.isDeleted&&x.annotation?.startsWith(marker)&&(!imageAsset||x.annotation.includes(formatMarker)));};
-  let item=await find();const reused=!!item;
-  if(item){
-   // Keep the existing binary file, but refresh metadata from the latest
-   // page snapshot so re-importing a post updates its title/copy/tags/source
-   // and follows the folder selected for this import.
-   await eagleCall('/api/item/update',{id:item.id,name:payload.name,tags:payload.tags,annotation:payload.annotation,url:payload.website,folderId:folderId||''});
+  // A forced copy must be distinguishable from all earlier results, even
+  // if addFromURL times out and Eagle's list still shows the original.
+  const prefix=marker+(imageAsset?'简采图片格式：JPG/PNG-v1\n':'')+(force?`简采副本：${crypto.randomUUID()}\n`:'');
+  payload.annotation=prefix+payload.annotation.slice(marker.length);
+  const find=async()=>{
+   const items=await eagleCall('/api/item/list?limit=100&keyword='+encodeURIComponent(`[${key}]`));
+   return (items||[]).find((x:any)=>x.id&&!x.isDeleted&&x.annotation?.startsWith(prefix));
+  };
+  let item=force?undefined:await find();
+  const reused=!!item;
+  if(!item){
+   if(imageAsset){
+    const prepared=await fetchPreparedImage(media[i].url,post.platform);
+    payload.url=`data:${prepared.extension==='jpg'?'image/jpeg':'image/png'};base64,${encodeImageDownloadBytes(new Uint8Array(await prepared.blob.arrayBuffer()))}`;
+   }
+   let importError:unknown;
+   try{await eagleCall('/api/item/addFromURL',payload);}catch(e){importError=e;}
+   for(let attempt=0;!item&&attempt<8;attempt++){
+    if(attempt)await new Promise(r=>setTimeout(r,1500));
+    item=await find();
+   }
+   if(!item)throw importError||new Error('Eagle 尚未返回可验证的素材，请检查 Eagle 后重试');
   }
-  let importError:unknown;if(!item){try{
-   if(/图片|封面/.test(media[i].field)){const prepared=await fetchPreparedImage(media[i].url,post.platform);payload.url=`data:${prepared.extension==='jpg'?'image/jpeg':'image/png'};base64,${encodeImageDownloadBytes(new Uint8Array(await prepared.blob.arrayBuffer()))}`;}
-   await eagleCall('/api/item/addFromURL',payload);}catch(e){importError=e;}}
-  // A timeout is ambiguous: query before deciding whether a retry is safe.
-  for(let attempt=0;!item&&attempt<8;attempt++){item=await find();if(item)break;await new Promise(r=>setTimeout(r,1500));}
-  if(!item)throw new Error(importError?(importError as Error).message:'Eagle 尚未返回可验证的素材；请检查 Eagle 后重试');
-  const verified=await eagleCall('/api/item/info?id='+encodeURIComponent(item.id));if(!verified?.annotation?.startsWith(marker)||verified.url!==payload.website||!(verified.size>0)||!eagleTags(post).every(tag=>(verified.tags||[]).includes(tag)))throw new Error('Eagle 来源、元数据或文件回读未通过，请检查后重试');
-  if(/图片|封面/.test(media[i].field)&&!['jpg','jpeg','png'].includes(String(verified.ext).toLowerCase()))throw new Error('Eagle 已有旧格式图片，未覆盖；请先处理已有旧素材，再重新导入');
-  results.push({id:item.id,reused,name:item.name});
+  const verified=await eagleCall('/api/item/info?id='+encodeURIComponent(item.id));
+  if(verified?.isDeleted||!verified?.annotation?.startsWith(prefix)||!(verified.size>0)||
+     (!reused&&(verified.url!==payload.website||!payload.tags.every(tag=>(verified.tags||[]).includes(tag)))))
+   throw new Error('Eagle 来源、元数据或文件回读未通过，请检查后重试');
+  if(imageAsset&&!['jpg','jpeg','png'].includes(String(verified.ext).toLowerCase()))throw new Error('Eagle 已有旧格式图片，未覆盖；请先处理已有旧素材，再重新导入');
+  await recordHistory(post.key,'eagle',[i]).catch(()=>console.warn('简采：未能记录收藏历史'));
+  results.push({id:item.id,reused,name:item.name,index:i});
  }
- return {items:results,library:current.library};
+ return {items:results,library:current.library,indices:results.map(item=>item.index)};
 }

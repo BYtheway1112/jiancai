@@ -77,7 +77,7 @@ function imageRoots(platform: Platform): Element[] {
     return selectors.map(selector => document.querySelector(selector)).filter((root): root is Element => !!root);
 }
 
-function observationsFromDom(platform: Platform): ImageObservation[] {
+export function observationsFromDom(platform: Platform): ImageObservation[] {
     const root = imageRoots(platform)[0];
     if (!root) return [];
     const rootRect = root.getBoundingClientRect();
