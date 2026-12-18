@@ -130,6 +130,6 @@ pnpm build
 
 </details>
 
-本项目基于 [social-media-copilot](https://github.com/iszhouhua/social-media-copilot) 改造，遵循 [GNU GPL-3.0](./LICENSE) 并保留上游版权说明。简采新增了紧凑工具栏、原帖选图、后台图片队列、本地采集库及飞书、Eagle 集成。请遵守目标平台服务条款及适用法律，尊重原作者的内容权益。
+简采基于 [social-media-copilot](https://github.com/iszhouhua/social-media-copilot) 修改，按 [GNU GPL-3.0](./LICENSE) 发布（修改日期 2026-12-18）。
 
 [更新记录](./CHANGELOG.md) · [反馈问题](https://github.com/BYtheway1112/jiancai/issues)
