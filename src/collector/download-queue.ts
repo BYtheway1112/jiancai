@@ -4,7 +4,7 @@ import { assertCleanImageSource } from '../utils/image-source';
 import type { Conflict, QueueInput, QueueItem, QueueView } from './download-types';
 import { recordHistory } from './history';
 import { renderName, resolveFilename, safeStem } from './naming';
-import { closeBlobPage, completedFilename, downloadImage, registerDownloadEvents } from './queue-browser';
+import { closeBlobPage, completedFilename, downloadBlob, registerDownloadEvents } from './queue-browser';
 import { fileExists, freezeDirectory, getDirectory, releaseDirectories, taskDirectory, writeImage } from './queue-directory';
 
 export { directoryStatus, getDirectory, rememberDirectory } from './queue-directory';
@@ -165,7 +165,7 @@ async function processItem(job: Job, item: Item): Promise<Partial<Item>> {
     }
     const filename = item.stem + '.' + extension;
     await update(job, item, {writing: true, name: filename});
-    const name = await downloadImage(blob, job.folder ? job.folder + '/' + filename : filename,
+    const name = await downloadBlob(blob, job.folder ? job.folder + '/' + filename : filename,
         downloadId => update(job, item, {downloadId}));
     return {state: 'saved', name};
 }

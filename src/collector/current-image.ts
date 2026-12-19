@@ -2,6 +2,7 @@ import type {Platform} from './model';
 
 export interface ImageObservation {
     source?: string;
+    counter?: string;
     explicitIndex?: number;
     active?: boolean;
     visible?: boolean;
@@ -78,11 +79,20 @@ function imageRoots(platform: Platform): Element[] {
 }
 
 export function observationsFromDom(platform: Platform): ImageObservation[] {
-    const root = imageRoots(platform)[0];
+    const roots = imageRoots(platform);
+    const root = platform === 'dy' ? roots.find(isVisible) : roots[0];
     if (!root) return [];
     const rootRect = root.getBoundingClientRect();
     const centerX = rootRect.left + rootRect.width / 2;
     const centerY = rootRect.top + rootRect.height / 2;
+    if (platform === 'dy') {
+        // A slide contains both the photo and its blurred backdrop. A neighbour's
+        // backdrop can intersect the window while clipped by the player.
+        const counters = [...root.querySelectorAll('.basePlayerContainer > div, :scope.basePlayerContainer > div')]
+            .filter(el => /^\d+\s*\/\s*\d+$/.test(el.textContent?.trim() ?? '') && isVisible(el));
+        if (counters.length) return counters.map((el, order) => ({order, counter: el.textContent!.trim()}));
+    }
+    const slides = platform === 'dy' ? [...root.querySelectorAll('.dySwiperSlide')] : [];
     const images = [...root.querySelectorAll<HTMLImageElement>('img')];
     return images.map((image, order) => {
         // `img.note-slider-img` contains the word "slider" in its own class.
@@ -98,15 +108,24 @@ export function observationsFromDom(platform: Platform): ImageObservation[] {
             source,
             explicitIndex: explicitIndex(slide),
             active: isActive(slide),
-            visible: isVisible(image),
+            visible: isVisible(image) && (platform !== 'dy' ||
+                (rect.right > rootRect.left && rect.left < rootRect.right &&
+                 rect.top < rootRect.bottom && rect.bottom > rootRect.top)),
             distance: Number.isFinite(distance) ? distance : undefined,
-            order,
+            order: slides.length ? slides.indexOf(slide) : order,
         };
     });
 }
 
 export function chooseCurrentImageIndex(observations: ImageObservation[], mediaUrls: string[]): number | undefined {
     if (mediaUrls.length === 1) return 0;
+    const counters = observations.filter(item => item.counter !== undefined);
+    if (counters.length) {
+        if (counters.length !== 1) return undefined;
+        const [page, total] = counters[0].counter!.split('/').map(Number);
+        return total === mediaUrls.length && Number.isInteger(page) && page >= 1 && page <= total
+            ? page - 1 : undefined;
+    }
     const keys = mediaUrls.map(sourceKey);
     const valid = (index: number | undefined): index is number => index !== undefined && index >= 0 && index < mediaUrls.length;
     const matched = (observation: ImageObservation): number | undefined => {

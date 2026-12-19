@@ -53,3 +53,20 @@ test('ambiguous visible images fail closed instead of guessing', () => {
 test('a single-image post resolves without DOM evidence', () => {
     assert.equal(chooseCurrentImageIndex([], [urls[0]]), 0);
 });
+
+test('Douyin uses the player counter over a visible adjacent backdrop', () => {
+    const photos = Array.from({length: 8}, (_, i) => 'https://p3.douyinpic.com/img/' + i);
+    for (const page of [1, 4, 8]) {
+        assert.equal(chooseCurrentImageIndex([
+            {order: 0, counter: page + ' / 8'},
+            {order: 4, visible: true, source: photos[2]},
+        ], photos), page - 1);
+    }
+});
+
+test('inconsistent Douyin counters require manual selection', () => {
+    for (const counter of ['0/3', '4/3', '2/8']) {
+        assert.equal(chooseCurrentImageIndex([{order: 0, counter}], urls), undefined);
+    }
+    assert.equal(chooseCurrentImageIndex([{order: 0, counter: '1/3'}, {order: 1, counter: '2/3'}], urls), undefined);
+});

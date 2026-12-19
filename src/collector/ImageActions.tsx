@@ -153,6 +153,14 @@ export function useImageActions(input:Inputs){
   }
   if(video){
    if(action==='multi'||action==='panel')throw new Error('当前作品为视频');
+   if(c.platform==='dy'){
+    hide();setNotice({running:true,text:'正在下载视频…'});
+    try{
+     const name=await rpc<string>('downloadDouyinVideo',{id:c.id,sources:media[0].sources});
+     setNotice({text:'已保存 '+name});
+    }catch(error){setNotice(undefined);throw error}
+    return;
+   }
    for(const m of media)await sendMessage('download',{url:m.url,filename:'简采/'+m.name});
    hide();setNotice({text:'已提交视频下载，请在 Chrome 查看'});return;
   }

@@ -9,17 +9,17 @@ const offscreen = (browser as typeof browser & {offscreen?: Offscreen}).offscree
 let channel: BroadcastChannel | undefined;
 
 async function blobUrl(blob: Blob): Promise<string> {
-    if (!offscreen?.hasDocument) throw new Error('浏览器不支持后台图片下载，请升级浏览器');
+    if (!offscreen?.hasDocument) throw new Error('浏览器不支持后台下载，请升级浏览器');
     if (!await offscreen.hasDocument()) {
         await offscreen.createDocument({
             url: 'queue-blob.html', reasons: ['BLOBS'],
-            justification: '为已校验的图片生成临时下载地址，下载完成后释放',
+            justification: '为已校验的媒体文件生成临时下载地址，下载完成后释放',
         });
     }
     const port = channel ??= new BroadcastChannel('jiancai-download-blob');
     const id = crypto.randomUUID();
     return new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('生成图片下载地址超时')), 10_000);
+        const timer = setTimeout(() => reject(new Error('生成下载地址超时')), 10_000);
         port.onmessage = ({data}) => {
             if (data?.id !== id || typeof data.url !== 'string' ||
                 !data.url.startsWith('blob:' + browser.runtime.getURL('/'))) return;
@@ -30,10 +30,21 @@ async function blobUrl(blob: Blob): Promise<string> {
     });
 }
 
-export async function closeBlobPage() {
-    channel?.close();
-    channel = undefined;
-    if (offscreen && await offscreen.hasDocument?.()) await offscreen.closeDocument();
+// Images and videos share a single offscreen document. Serialize its lifetime
+// so another task cannot revoke a URL while Chrome is still using it.
+let tail = Promise.resolve();
+function exclusive<T>(run: () => Promise<T>) {
+    const result = tail.then(run);
+    tail = result.then(() => {}, () => {});
+    return result;
+}
+
+export function closeBlobPage() {
+    return exclusive(async () => {
+        channel?.close();
+        channel = undefined;
+        if (offscreen && await offscreen.hasDocument?.()) await offscreen.closeDocument();
+    });
 }
 
 // One download runs at a time. Register listeners synchronously on worker
@@ -48,7 +59,11 @@ export function registerDownloadEvents() {
     });
 }
 
-export async function completedFilename(id: number): Promise<string> {
+export function completedFilename(id: number) {
+    return exclusive(() => waitForFile(id));
+}
+
+async function waitForFile(id: number): Promise<string> {
     try {
         for (;;) {
             const changed = new Promise<void>(wake => { watching = {id, wake}; });
@@ -67,11 +82,13 @@ export async function completedFilename(id: number): Promise<string> {
     } finally { watching = undefined; }
 }
 
-export async function downloadImage(blob: Blob, filename: string, checkpoint: (id: number) => Promise<void>) {
-    const url = await blobUrl(blob);
-    try {
-        const id = await browser.downloads.download({url, filename, conflictAction: 'uniquify'});
-        await checkpoint(id);
-        return await completedFilename(id);
-    } finally { channel?.postMessage({revoke: url}); }
+export function downloadBlob(blob: Blob, filename: string, checkpoint?: (id: number) => Promise<void>) {
+    return exclusive(async () => {
+        const url = await blobUrl(blob);
+        try {
+            const id = await browser.downloads.download({url, filename, conflictAction: 'uniquify'});
+            await checkpoint?.(id);
+            return await waitForFile(id);
+        } finally { channel?.postMessage({revoke: url}); }
+    });
 }

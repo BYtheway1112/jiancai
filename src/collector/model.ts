@@ -1,7 +1,7 @@
 import {douyinImageSource,xhsImageSource} from '../utils/image-source';
 export type Platform = 'xhs' | 'dy';
 export type Value = string | number | string[];
-export interface Media { field: string; url: string; name: string; size?: number }
+export interface Media { field: string; url: string; name: string; size?: number; sources?: string[] }
 export interface Post { key: string; platform: Platform; id: string; fields: Record<string, Value>; media: Media[]; warnings: string[] }
 export interface Target { id: string; name: string; platform: Platform; base: string; table: string; mapping: Record<string,string>; contentType?: 'video' | 'image' }
 export const LIMIT = 20 * 1024 * 1024;

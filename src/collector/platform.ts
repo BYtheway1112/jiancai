@@ -1,4 +1,5 @@
 import { normalize, Platform, Post, assertNextCursor } from './model';
+import { videoSources } from './douyin-video';
 import { rpc } from './rpc';
 import { webV1Feed } from '../entrypoints/xhs.content/api/note';
 import { webV1UserOtherinfo,webV1UserPosted } from '../entrypoints/xhs.content/api/user';
@@ -42,7 +43,14 @@ export async function collect(c:Context,author?:any,mediaOnly=false):Promise<Pos
  console.info('[简采] 抖音详情',c.id,{接口状态:resp?.status_code,有详情:!!raw,媒体类型:raw?.media_type,图片数:Array.isArray(raw?.images)?raw.images.length:undefined});
  if(!raw||String(raw.aweme_id)!==c.id)throw new Error(`视频详情未取得或 ID 不一致（接口状态 ${resp?.status_code??'无响应'}），请确认登录后重试`);
  let warning='';if(!mediaOnly&&!author&&raw.author?.sec_uid){try{author=(await userProfileOther(raw.author.sec_uid)).user;}catch{warning='达人扩展信息暂未取得';}}
- const p=normalize('dy',raw,c.href,author);if(warning)p.warnings.push(warning);return p;
+ const p=normalize('dy',raw,c.href,author);
+ if(mediaOnly&&raw.media_type!==2){
+  const sources=videoSources(raw.video);
+  if(!sources.length)throw new Error('未取得可下载的视频地址，请刷新作品页后重试');
+  // Keep expiring mirrors out of local collections and exported rows.
+  p.media=[{field:'视频文件',name:c.id+'-视频文件-1.mp4',url:sources[0],sources}];
+ }
+ if(warning)p.warnings.push(warning);return p;
 }
 export function loaded(c:Context):Context[]{
  const root=c.platform==='xhs'?document.querySelector('#userPostedFeeds'):document.querySelector('[data-e2e="user-post-list"]');

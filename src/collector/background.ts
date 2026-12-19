@@ -1,5 +1,7 @@
 import type {DownloadSettings} from './download-types';
 import {settingsFrom} from './download-settings';
+import {fetchDouyinVideo} from './douyin-video';
+import {downloadBlob,closeBlobPage} from './queue-browser';
 import {initQueue,enqueue,listQueue,retryQueue,clearQueue,nextSequence} from './download-queue';
 import {directoryStatus} from './queue-directory';
 import {readHistory,recordHistory} from './history';
@@ -65,6 +67,18 @@ export function registerCollector(){
     case 'retryDownload':return retryQueue(data.id,data.action);
     case 'clearDownloads':return clearQueue(data?.id);
     case 'downloadProgress':return (await listQueue()).find(q=>q.id===data.id&&q.key===data.key);
+    case 'downloadDouyinVideo':{
+     if(!content||new URL(sender.url!).hostname!=='www.douyin.com'||
+        typeof data?.id!=='string'||!/^\d{1,24}$/.test(data.id))throw new Error('抖音作品标识无效');
+     const timer=setInterval(()=>void browser.runtime.getPlatformInfo().catch(()=>{}),20000);
+     try{
+      const blob=await fetchDouyinVideo(data.sources);
+      return await downloadBlob(blob,'简采/'+data.id+'-视频文件-1.mp4');
+     }finally{
+      clearInterval(timer);
+      await closeBlobPage().catch(()=>{});
+     }
+    }
     case 'enqueueImages':{
      if(!content||data.platform!==(new URL(sender.url!).hostname==='www.douyin.com'?'dy':'xhs'))throw new Error('图片与页面平台不一致');
      const {prefix,template,conflict}=await downloadSettings();
