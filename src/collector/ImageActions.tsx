@@ -13,6 +13,7 @@ import {renderName} from './naming';
 import {downloadDefaults,shortcutEvent} from './download-settings';
 import type {DownloadSettings,FolderStatus,QueueView} from './download-types';
 import {assertCleanImageSource} from '../utils/image-source';
+import {alternateVideo} from './xhs-video';
 import {sendMessage} from '../utils/messaging';
 
 type Mode='save'|'eagle';
@@ -124,6 +125,11 @@ export function useImageActions(input:Inputs){
    setDuplicate(undefined);hide();setChoice(undefined);setNotice({text:'已收藏到 Eagle · '+result.items.length+' 个素材'});
   }
  }
+ async function saveXhsVideo(url:string,name:string){
+  ensurePost();
+  await sendMessage('download',{url,filename:'简采/'+name});
+  hide();setChoice(undefined);setNotice({text:'已提交视频下载，请在 Chrome 查看'});
+ }
  async function start(mode:Mode,action:'main'|'quick'|'multi'|'panel'='main'){
   ensurePost();
   const observations=observationsFromDom(c.platform);
@@ -161,8 +167,17 @@ export function useImageActions(input:Inputs){
     }catch(error){setNotice(undefined);throw error}
     return;
    }
-   for(const m of media)await sendMessage('download',{url:m.url,filename:'简采/'+m.name});
-   hide();setNotice({text:'已提交视频下载，请在 Chrome 查看'});return;
+   const file=media[0];
+   if(file.branded){
+    setNotice({running:true,text:'正在查找无水印版本…'});
+    const alternate=await alternateVideo(c.id,c.href);
+    setNotice(undefined);ensurePost();
+    if(!alternate){
+     setChoice(data);show('只找到可能带小红书水印的版本。');return;
+    }
+    return saveXhsVideo(alternate.url,file.name);
+   }
+   return saveXhsVideo(file.url,file.name);
   }
   setChoice(data);
   if(current!==undefined&&(action==='quick'||action==='main'&&config.prefs.quick)){
@@ -214,13 +229,15 @@ export function useImageActions(input:Inputs){
   return ()=>{cancelAnimationFrame(frame);document.removeEventListener('pointermove',move);document.removeEventListener('pointerleave',leave);window.removeEventListener('scroll',leave,true)};
  },[info.prefs.hover]);
  const eagle=choice?.mode==='eagle';
+ const brandedFile=choice?.mode==='save'&&choice.post.media.find(m=>m.branded);
  const folderName=info.folder.name||'Chrome 下载目录';
  const panel=visible&&<>
   {eagle&&input.eagle&&(pickFolder||!choice.urls.length)&&<label>收藏到 {input.eagle.library}
    <select value={input.folder} onChange={e=>input.setFolder(e.target.value)}>
     <option value="">未分类</option>{input.eagle.folders.map((f:any)=><option key={f.id} value={f.id}>{f.name}</option>)}
    </select></label>}
-  {choice&&(choice.urls.length?<ImagePanel mode={choice.mode} urls={choice.urls} current={choice.current} initial={choice.initial}
+  {brandedFile&&<button className="primary" disabled={busy} onClick={()=>execute(()=>saveXhsVideo(brandedFile.url,brandedFile.name),'download')}>仍然下载</button>}
+  {choice&&!brandedFile&&(choice.urls.length?<ImagePanel mode={choice.mode} urls={choice.urls} current={choice.current} initial={choice.initial}
     settings={info.prefs} busy={busy} names={choice.urls.map((_,index)=>renderName(info.prefs,{...meta(choice.post),time:choice.time,index,sequence:info.sequence}))} saved={eagle?history.eagle:history.download}
     folder={eagle?input.eagle?.folders.find((f:any)=>f.id===input.folder)?.name||'未分类':folderName}
     onPreferences={settings} onFolder={()=>eagle?setPickFolder(!pickFolder):changeDirectory()}
