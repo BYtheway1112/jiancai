@@ -9,7 +9,7 @@
 在原帖挑几张图存到同一文件夹，把素材和出处一起收进 Eagle，或把博主主页整理成选题表。<br>
 桌面版 Chrome 扩展 · 无需注册 · 支持本地下载和 Excel 导出
 
-**[下载 Chrome 稳定版 · v0.3.2](https://github.com/BYtheway1112/jiancai/releases/download/v0.3.2/jiancai-chrome-0.3.2.zip)**　·　[安装与更新](#安装与更新)　·　[保存到哪里](#保存到哪里)　·　[最新版本](https://github.com/BYtheway1112/jiancai/releases/latest)
+**[下载 Chrome 稳定版 · v0.4.0](https://github.com/BYtheway1112/jiancai/releases/download/v0.4.0/jiancai-chrome-0.4.0.zip)**　·　[下载 macOS Bridge · v0.4.0](https://github.com/BYtheway1112/jiancai/releases/download/v0.4.0/jiancai-bridge-0.4.0.zip)　·　[安装与更新](#安装与更新)　·　[保存到哪里](#保存到哪里)　·　[最新版本](https://github.com/BYtheway1112/jiancai/releases/latest)
 
 </div>
 
@@ -34,8 +34,8 @@
 
 ## 安装与更新
 
-1. 下载上方的安装包，或在 [最新发行版](https://github.com/BYtheway1112/jiancai/releases/latest) 的 **Assets** 下选择 `jiancai-chrome-*.zip`。GitHub 自动生成的 `Source code` 压缩包需要先构建。
-2. 解压，把包含 `manifest.json` 的 **简采-Chrome** 文件夹放在固定位置。
+1. 下载上方的 Chrome 安装包，或在 [最新发行版](https://github.com/BYtheway1112/jiancai/releases/latest) 的 **Assets** 下选择 `jiancai-chrome-*.zip`。GitHub 自动生成的 `Source code` 压缩包需要先构建。
+2. 将 Chrome 压缩包解压到固定的 **简采-Chrome** 文件夹，确认根目录包含 `manifest.json`。
 3. 打开 `chrome://extensions/`，启用 **开发者模式**，点击 **加载已解压的扩展程序**，选中这个文件夹。
 4. 刷新已打开的小红书或抖音作品页。看到左上角的 **下载、飞书、Eagle、更多** 就可以开始使用。点浏览器工具栏里的简采图标，可单独开关这些入口。
 
