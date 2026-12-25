@@ -576,6 +576,16 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
         const resumedSingle = await call('resume_task', { taskId: singleRes.taskId }, { home });
         assert.equal(resumedSingle.state, 'failed');
         assert.equal(resumedSingle.exceptions[0].reason, 'need_source');
+        const restored = await call('download_video', {
+            url: 'https://www.xiaohongshu.com/explore/660000000000000000000077?xsec_token=RENEWED',
+            output: 'other',
+        }, { home });
+        assert.equal(restored.taskId, singleRes.taskId);
+        assert.equal(restored.duplicate, true);
+        assert.equal(restored.state, 'queued');
+        const progress = await call('get_task', { taskId: restored.taskId }, { home });
+        assert.equal(progress.counts.failed, 0);
+        assert.ok(!JSON.stringify(progress).includes('RENEWED'));
         } finally {
             await d1?.stop();
             await d2?.stop();

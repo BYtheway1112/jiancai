@@ -14,7 +14,7 @@
 
 ## 2. 安装与构建
 
-在仓库根目录下进入 `bridge` 并执行安装与编译：
+解压 Bridge 安装包或打开源码根目录，进入 `bridge` 并执行安装与编译。
 
 ```bash
 cd bridge
@@ -98,6 +98,8 @@ jiancai pair
 
 ### 解除配对与停止服务
 
+先在简采弹窗的「本机归档」中点击「断开并清除配对」，再在终端执行以下命令。
+
 ```bash
 # 解除当前绑定的扩展（之后可重新 pair）
 jiancai unpair
@@ -137,7 +139,7 @@ jiancai download --output single --source-ref sample-dy --expected-id 1234567890
 
 ---
 
-批次保留 `manifest.jsonl`、`归档索引.xlsx`（写入失败时为 BOM CSV）和 `失败清单.csv`。任务重启后用原编号执行 `jiancai resume ID`。如果输入指纹已变化，请新建输出别名重新提交。只重试失败项用 `jiancai retry ID`。单条签名入口请通过本机配置的 `sources` 登记，避免写进终端历史或提供给模型。仅通过 URL 提交的单条任务重启后可能需要重新提供来源。默认报告只含计数和路径，查看失败详情用 `jiancai report ID --offset 0 --limit 20`。等待进度更新的 `--wait` 上限为 60000 毫秒。
+批次保留 `manifest.jsonl`、`归档索引.xlsx`（写入失败时为 BOM CSV）和 `失败清单.csv`。任务重启后用原编号执行 `jiancai resume ID`。如果输入指纹已变化，请新建输出别名重新提交。只重试失败项用 `jiancai retry ID`。单条签名入口请通过本机配置的 `sources` 登记，避免写进终端历史或提供给模型。仅通过 URL 提交的单条任务在服务重启后可能提示 `need_source`。重新提交同一作品的有效链接，保持原输出别名和预期 ID 参数，即可沿用原任务编号继续。默认报告只含计数和路径，查看失败详情用 `jiancai report ID --offset 0 --limit 20`。等待进度更新的 `--wait` 上限为 60000 毫秒。
 
 ## 6. 临时 MCP 配置
 

@@ -623,8 +623,28 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                         if (!duplicate) {
                             scheduler.setTransientSources(task.taskId, [row]);
                             scheduler.enqueue(task.taskId);
-                        } else if (!scheduler.hasTransientSources(task.taskId)) {
+                        } else if (task.state !== 'completed' && task.state !== 'running' && task.state !== 'queued') {
+                            // A raw single URL lives only in memory. Re-submission can restore
+                            // a lost source, but must not restart unrelated or permanent failures.
                             scheduler.setTransientSources(task.taskId, [row]);
+                            const entry = store!.getItem(task.taskId, 0)?.entry;
+                            if (entry?.status === 'failed' && entry.reason === 'need_source' && entry.key === row.key) {
+                                const { nextStates, activeRateLimitedPlatforms } =
+                                    computePreservedPlatformStatesOnResume(task.taskId, task.platformStates);
+                                const cooling = activeRateLimitedPlatforms.has(row.platform);
+                                store!.updateItem(task.taskId, 0, {
+                                    status: cooling ? 'waiting' : 'pending',
+                                    reason: cooling ? 'rate_limit' : null,
+                                    stage: null,
+                                    advice: null,
+                                    rounds: 0,
+                                });
+                                task.state = cooling ? 'paused' : 'queued';
+                                store!.updateTaskState(task.taskId, task.state, {
+                                    bumpRevision: true, platformStates: nextStates,
+                                });
+                                if (!cooling) scheduler.enqueue(task.taskId);
+                            }
                         }
 
                         return {
