@@ -21,3 +21,6 @@
 .collection-icon svg{width:18px;height:18px}
 
 .extra-buttons{padding:18px}.extra-buttons h2{font-size:14px;margin:0 0 7px}.extra-buttons p,.extra-buttons small{font-size:11px;line-height:1.6;color:#687c98;margin:0}.button-setting{display:flex;align-items:center;justify-content:space-between;padding:12px 0;font-size:13px}.extra-buttons small{display:block;margin-top:5px}
+.extra-buttons summary{cursor:pointer;font-size:13px;color:#687c98}
+.extra-buttons summary .dot{display:inline-block;margin:0 6px 0 12px}
+.extra-buttons details[open] summary{margin-bottom:12px}

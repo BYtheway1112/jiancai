@@ -1,0 +1,154 @@
+import { z } from 'zod';
+import type { Failure, FromChrome, Method, Platform } from '../contracts/index.js';
+
+export const nonEmptyString = z.string().trim().min(1).max(4096);
+export const safeTaskIdSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/, 'Invalid taskId');
+export const safeAliasSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/, 'Invalid alias');
+
+export const jiancaiStatusArgsSchema = z.object({}).strict();
+
+export const downloadVideoArgsSchema = z.object({
+    url: z.string().trim().min(1).max(4096).optional(),
+    sourceRef: safeAliasSchema.optional(),
+    expectedId: z.string().trim().min(1).max(64).optional(),
+    output: safeAliasSchema.optional(),
+}).strict().refine(
+    data => Boolean(data.url) !== Boolean(data.sourceRef),
+    { message: 'Provide exactly one of url or sourceRef' },
+);
+
+export const ALLOWED_SHEETS = ['小红书视频', '抖音视频'] as const;
+
+export const archiveExcelArgsSchema = z.object({
+    input: z.string().trim().min(1).max(1024).refine(
+        v => v.toLowerCase().endsWith('.xlsx'),
+        { message: 'Input workbook must have a .xlsx extension' },
+    ),
+    sheets: z.array(z.enum(ALLOWED_SHEETS)).min(1).max(2).optional(),
+    rows: z.array(z.number().int().positive().max(1_000_000)).min(1).max(100_000).optional(),
+    output: safeAliasSchema.optional(),
+    dryRun: z.boolean().optional(),
+}).strict();
+
+export const getTaskArgsSchema = z.object({
+    taskId: safeTaskIdSchema,
+    sinceRevision: z.number().int().nonnegative().optional(),
+    waitMs: z.number().int().nonnegative().max(60_000).optional(),
+}).strict();
+
+export const resumeTaskArgsSchema = z.object({
+    taskId: safeTaskIdSchema,
+    filter: z.enum(['unfinished', 'unverified', 'failed']).optional(),
+}).strict();
+
+export const retryFailedArgsSchema = z.object({
+    taskId: safeTaskIdSchema,
+}).strict();
+
+export const getReportArgsSchema = z.object({
+    taskId: safeTaskIdSchema,
+    offset: z.number().int().nonnegative().optional(),
+    limit: z.number().int().positive().max(100).optional(),
+}).strict();
+
+export const emptyArgsSchema = z.object({}).strict();
+
+export const methodSchemas = {
+    jiancai_status: jiancaiStatusArgsSchema,
+    download_video: downloadVideoArgsSchema,
+    archive_excel: archiveExcelArgsSchema,
+    get_task: getTaskArgsSchema,
+    resume_task: resumeTaskArgsSchema,
+    retry_failed: retryFailedArgsSchema,
+    get_report: getReportArgsSchema,
+    stop: emptyArgsSchema,
+    pair: emptyArgsSchema,
+    unpair: emptyArgsSchema,
+} satisfies Record<Method, z.ZodTypeAny>;
+
+export const ipcRequestSchema = z.object({
+    id: z.string().min(1).max(128),
+    method: z.enum([
+        'jiancai_status',
+        'download_video',
+        'archive_excel',
+        'get_task',
+        'resume_task',
+        'retry_failed',
+        'get_report',
+        'stop',
+        'pair',
+        'unpair',
+    ]),
+    args: z.record(z.string(), z.unknown()).default({}),
+}).strict();
+
+const platformSchema: z.ZodType<Platform> = z.enum(['xhs', 'dy']);
+
+const failureValues = [
+    'id_conflict',
+    'need_source',
+    'login',
+    'verification',
+    'restricted',
+    'deleted',
+    'private',
+    'watermark_choice',
+    'unsupported',
+    'no_video',
+    'tab_taken',
+    'offline',
+    'rate_limit',
+    'blocked_download',
+] as const;
+
+const failureSchema: z.ZodType<Failure> = z.enum(failureValues);
+
+const boundFields = {
+    requestId: z.string().min(1).max(128),
+    taskId: z.string().min(1).max(64),
+    platform: platformSchema,
+    expectedId: z.string().max(64),
+    generation: z.number().int().positive(),
+    tabId: z.number().int().min(-1),
+};
+
+export const fromChromeSchema: z.ZodType<FromChrome> = z.discriminatedUnion('type', [
+    z.object({
+        type: z.literal('hello'),
+        nonce: z.string().regex(/^[0-9a-f]{32}$/),
+        version: z.string().min(1).max(64),
+    }).strict(),
+    z.object({
+        type: z.literal('auth'),
+        proof: z.string().regex(/^[0-9a-f]{64}$/),
+    }).strict(),
+    z.object({
+        type: z.literal('ping'),
+    }).strict(),
+    z.object({
+        ...boundFields,
+        type: z.literal('sources'),
+        id: z.string().min(1).max(64),
+        urls: z.array(z.string().min(1).max(4096)).max(32),
+        title: z.string().max(512),
+        author: z.string().max(256),
+        duration: z.number().nonnegative().max(86400).optional(),
+    }).strict(),
+    z.object({
+        ...boundFields,
+        type: z.literal('error'),
+        reason: failureSchema,
+        retryAfter: z.number().nonnegative().max(86400).optional(),
+    }).strict(),
+    z.object({
+        ...boundFields,
+        type: z.literal('begin'),
+        bytes: z.number().int().nonnegative().optional(),
+    }).strict(),
+    z.object({
+        ...boundFields,
+        type: z.literal('end'),
+        bytes: z.number().int().nonnegative(),
+    }).strict(),
+]);

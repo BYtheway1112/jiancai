@@ -1,3 +1,4 @@
+import {ArchiveSettings} from './ArchiveSettings';
 import React,{useEffect,useState} from 'react';
 import type {Target} from '../../collector/model';
 import {appearance,defaultAppearance,routeKey,Appearance} from '../../collector/preferences';
@@ -31,6 +32,7 @@ export function Popup({services}:{services:PopupServices}){
  {targets.length===0?<div className="empty-target">还没有目标表<br/><small>添加后，即可在作品页一键同步。</small></div>:['xhs:video','xhs:image','dy:video','dy:image','xhs:unconfigured'].map(key=>{const group=targets.filter(t=>routeKey(t)===key);if(!group.length)return null;return <fieldset className="target-group" key={key}><legend>{{'xhs:video':'小红书 · 视频','xhs:image':'小红书 · 图文','dy:video':'抖音 · 视频','dy:image':'抖音 · 图文','xhs:unconfigured':'小红书 · 待指定类型'}[key]}</legend>{group.map(t=><label className="target-option" key={t.id}><input type="radio" name={key} disabled={busy||key.endsWith('unconfigured')} checked={prefs.targets?.[key]===t.id||(key==='dy:video'&&prefs.targets?.dy===t.id)} onChange={()=>defaultTarget(t.id)}/><span><strong>{t.name}</strong><small title={t.base}>my.feishu.cn/base/{t.base.slice(0,9)}…</small></span><a href={`https://my.feishu.cn/base/${t.base}?table=${t.table}`} aria-label={`打开${t.name}`} target="_blank" rel="noreferrer">↗</a></label>)}</fieldset>})}
  <button className="add-target" onClick={services.openSettings}>＋ 添加 / 管理目标表</button><p className="tiny-note">字段映射与自动补列，可在完整设置中调整。</p></div>}</section>
  <section className="feature-card extra-buttons" aria-label="其他页面按钮"><h2>其他页面按钮</h2><p>上方三个开关控制下载、Eagle 和飞书入口。</p><div className="button-setting"><span>更多菜单</span><Toggle label="显示更多菜单" checked={features.more} disabled={busy} onChange={()=>toggle('more')}/></div><small>仅控制作品页按钮显示，已采集的数据和同步配置会保留。</small></section>
+ <ArchiveSettings call={services.call}/>
  <footer className="popup-footer"><span className="privacy-dot"/> 数据留在你的浏览器，去向由你决定</footer></div>
  {message&&<div className={'feedback '+(error?'error':'')} role={error?'alert':'status'}>{message}</div>}</div>;
 }

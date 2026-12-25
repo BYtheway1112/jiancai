@@ -1,0 +1,749 @@
+import crypto from 'node:crypto';
+import EventEmitter from 'node:events';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import { WebSocketServer, WebSocket, type RawData } from 'ws';
+import type { Binding, Failure, FromChrome, FromService, Platform } from '../contracts/index.js';
+import { PORT } from '../contracts/index.js';
+import { fromChromeSchema } from './schemas.js';
+import {
+    BridgeError,
+    checkDirWritableAndSpace,
+    computeHmacProof,
+    generateNonce,
+    isAllowedMediaUrl,
+    isAllowedPageUrl,
+    parseExtensionOrigin,
+    verifyHmacProof,
+    writeAll,
+    type PairingState,
+} from './security.js';
+
+export const MAX_BINARY_CHUNK_BYTES = 64 * 1024; // 64 KiB per protocol.md
+const DEFAULT_RESOLVE_TIMEOUT_MS = 45_000;
+const DEFAULT_FETCH_TIMEOUT_MS = 180_000;
+const DEFAULT_FETCH_IDLE_TIMEOUT_MS = 30_000;
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+const DEFAULT_HEARTBEAT_TIMEOUT_MS = 65_000;
+const DEFAULT_MIN_FREE_BYTES = 50 * 1024 * 1024;
+const SPACE_CHECK_INTERVAL_BYTES = 4 * 1024 * 1024;
+const BACKPRESSURE_HIGH_WATER_BYTES = 512 * 1024;
+const BACKPRESSURE_LOW_WATER_BYTES = 128 * 1024;
+
+export class ChromeRequestError extends BridgeError {
+    readonly reason: Failure;
+    readonly retryAfter?: number;
+    readonly tabId?: number;
+
+    constructor(reason: Failure, message: string, options?: { retryAfter?: number; tabId?: number }) {
+        super(reason, message);
+        this.name = 'ChromeRequestError';
+        this.reason = reason;
+        if (options?.retryAfter !== undefined) this.retryAfter = options.retryAfter;
+        if (options?.tabId !== undefined) this.tabId = options.tabId;
+    }
+}
+
+export type ResolvedSources = {
+    binding: Binding;
+    tabId: number;
+    id: string;
+    urls: string[];
+    candidates: Array<{ index: number; url: string }>;
+    title: string;
+    author: string;
+    duration?: number;
+};
+
+export type ChromeBridgeOptions = {
+    port?: number;
+    getPairing: () => PairingState | undefined;
+    onPinExtension: (extensionId: string) => Promise<void>;
+    resolveTimeoutMs?: number;
+    fetchTimeoutMs?: number;
+    fetchIdleTimeoutMs?: number;
+    heartbeatTimeoutMs?: number;
+    minFreeBytes?: number;
+};
+
+type ActiveResolve = {
+    binding: Binding;
+    timer: NodeJS.Timeout;
+    resolve: (result: ResolvedSources) => void;
+    reject: (err: Error) => void;
+};
+
+type ActiveFetch = {
+    binding: Binding;
+    tabId: number;
+    ws: WebSocket;
+    fileHandle: fsp.FileHandle;
+    partPath: string;
+    partDir: string;
+    started: boolean;
+    expectedBytes?: number;
+    receivedBytes: number;
+    inFlightBytes: number;
+    sinceSpaceCheck: number;
+    pausedForBackpressure: boolean;
+    writeChain: Promise<void>;
+    aborted: boolean;
+    totalTimer: NodeJS.Timeout;
+    idleTimer: NodeJS.Timeout;
+    resolve: (bytes: number) => void;
+    reject: (err: Error) => void;
+};
+
+type AuthSession = {
+    ws: WebSocket;
+    extensionId: string;
+    version: string;
+    lastSeen: number;
+    livenessTimer: NodeJS.Timeout;
+};
+
+function bindingMatches(a: Binding, b: Binding): boolean {
+    return (
+        a.requestId === b.requestId &&
+        a.taskId === b.taskId &&
+        a.platform === b.platform &&
+        a.expectedId === b.expectedId &&
+        a.generation === b.generation
+    );
+}
+
+function isLoopbackAddress(addr: string | undefined): boolean {
+    return addr === '127.0.0.1' || addr === '::ffff:127.0.0.1';
+}
+
+export class ChromeBridgeServer extends EventEmitter {
+    private httpServer: http.Server | null = null;
+    private wss: WebSocketServer | null = null;
+    private session: AuthSession | null = null;
+    private readonly pendingSockets = new Set<WebSocket>();
+    private activeResolve: ActiveResolve | null = null;
+    private activeFetch: ActiveFetch | null = null;
+    private busy = false;
+    private generation = 0;
+    private actualPort: number;
+    private readonly options: ChromeBridgeOptions;
+
+    constructor(options: ChromeBridgeOptions) {
+        super();
+        this.options = options;
+        this.actualPort = options.port ?? PORT;
+    }
+
+    get port(): number {
+        return this.actualPort;
+    }
+
+    get connected(): boolean {
+        return this.session !== null && this.session.ws.readyState === WebSocket.OPEN;
+    }
+
+    get extensionInfo(): { connected: boolean; extensionId?: string; version?: string } {
+        if (!this.connected || !this.session) {
+            return { connected: false };
+        }
+        return {
+            connected: true,
+            extensionId: this.session.extensionId,
+            version: this.session.version,
+        };
+    }
+
+    async listen(): Promise<number> {
+        this.httpServer = http.createServer((_req, res) => {
+            res.statusCode = 404;
+            res.end();
+        });
+
+        this.wss = new WebSocketServer({
+            noServer: true,
+            maxPayload: MAX_BINARY_CHUNK_BYTES + 16 * 1024,
+        });
+
+        this.httpServer.on('upgrade', (req, socket, head) => {
+            const rejectUpgrade = (status: number, reason: string) => {
+                socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\n\r\n`);
+                socket.destroy();
+            };
+
+            if (!isLoopbackAddress(req.socket.remoteAddress)) {
+                rejectUpgrade(403, 'Forbidden');
+                return;
+            }
+            if (req.url !== '/') {
+                rejectUpgrade(404, 'Not Found');
+                return;
+            }
+            const pairing = this.options.getPairing();
+            if (!pairing) {
+                rejectUpgrade(403, 'Not Paired');
+                return;
+            }
+            const extensionId = parseExtensionOrigin(req.headers.origin);
+            if (!extensionId) {
+                rejectUpgrade(403, 'Invalid Origin');
+                return;
+            }
+            if (pairing.extensionId && pairing.extensionId !== extensionId) {
+                rejectUpgrade(403, 'Extension Mismatch');
+                return;
+            }
+
+            this.wss!.handleUpgrade(req, socket, head, ws => {
+                this.handleConnection(ws, extensionId);
+            });
+        });
+
+        await new Promise<void>((resolve, reject) => {
+            this.httpServer!.once('error', reject);
+            this.httpServer!.listen(this.actualPort, '127.0.0.1', () => {
+                const addr = this.httpServer!.address();
+                if (addr && typeof addr === 'object') {
+                    this.actualPort = addr.port;
+                }
+                resolve();
+            });
+        });
+
+        return this.actualPort;
+    }
+
+    disconnectClient(code = 1000, reason = 'unpaired'): void {
+        for (const ws of this.pendingSockets) {
+            try { ws.close(code, reason); } catch { /* ignore */ }
+        }
+        this.pendingSockets.clear();
+        if (this.session) {
+            const ws = this.session.ws;
+            this.cleanupSession(this.session, new ChromeRequestError('offline', 'Chrome extension disconnected'));
+            try { ws.close(code, reason); } catch { /* ignore */ }
+        }
+    }
+
+    async close(): Promise<void> {
+        this.disconnectClient(1001, 'service_stopping');
+        if (this.wss) {
+            const w = this.wss;
+            this.wss = null;
+            await new Promise<void>(resolve => w.close(() => resolve()));
+        }
+        if (this.httpServer) {
+            const srv = this.httpServer;
+            this.httpServer = null;
+            await new Promise<void>(resolve => srv.close(() => resolve()));
+        }
+    }
+
+    private handleConnection(ws: WebSocket, extensionId: string): void {
+        this.pendingSockets.add(ws);
+        let stage: 'await_hello' | 'await_auth' | 'ready' = 'await_hello';
+        let clientNonce = '';
+        let serverNonce = '';
+        let version = '';
+
+        const handshakeTimer = setTimeout(() => {
+            if (stage !== 'ready') {
+                ws.close(1008, 'handshake_timeout');
+            }
+        }, HANDSHAKE_TIMEOUT_MS);
+        handshakeTimer.unref?.();
+
+        ws.on('message', (data: RawData, isBinary: boolean) => {
+            if (stage !== 'ready') {
+                if (isBinary) {
+                    ws.close(1008, 'unexpected_binary');
+                    return;
+                }
+                const msg = this.parseTextMessage(data);
+                if (!msg) {
+                    ws.close(1008, 'invalid_frame');
+                    return;
+                }
+                if (stage === 'await_hello') {
+                    if (msg.type !== 'hello') {
+                        ws.close(1008, 'expected_hello');
+                        return;
+                    }
+                    const pairing = this.options.getPairing();
+                    if (!pairing || (pairing.extensionId && pairing.extensionId !== extensionId)) {
+                        ws.close(1008, 'unpaired');
+                        return;
+                    }
+                    clientNonce = msg.nonce;
+                    version = msg.version;
+                    do {
+                        serverNonce = generateNonce();
+                    } while (serverNonce === clientNonce);
+                    const proof = computeHmacProof(pairing.secret, 'server', clientNonce, serverNonce, extensionId);
+                    stage = 'await_auth';
+                    this.sendJson(ws, { type: 'challenge', nonce: serverNonce, proof });
+                    return;
+                }
+                if (stage === 'await_auth') {
+                    if (msg.type !== 'auth') {
+                        ws.close(1008, 'expected_auth');
+                        return;
+                    }
+                    const pairing = this.options.getPairing();
+                    if (!pairing || (pairing.extensionId && pairing.extensionId !== extensionId)) {
+                        ws.close(1008, 'unpaired');
+                        return;
+                    }
+                    const expected = computeHmacProof(pairing.secret, 'client', clientNonce, serverNonce, extensionId);
+                    if (!verifyHmacProof(expected, msg.proof)) {
+                        ws.close(1008, 'auth_failed');
+                        return;
+                    }
+                    clearTimeout(handshakeTimer);
+                    stage = 'ready';
+                    this.pendingSockets.delete(ws);
+                    void this.promoteSession(ws, extensionId, version);
+                    return;
+                }
+                return;
+            }
+
+            if (!this.session || this.session.ws !== ws) {
+                ws.close(1008, 'superseded');
+                return;
+            }
+            this.session.lastSeen = Date.now();
+
+            if (isBinary) {
+                this.handleBinaryFrame(data);
+                return;
+            }
+            const msg = this.parseTextMessage(data);
+            if (!msg) {
+                this.abortActiveFetch(new ChromeRequestError('blocked_download', 'Unexpected invalid JSON frame from Chrome'));
+                return;
+            }
+            this.handleAuthenticatedMessage(ws, msg);
+        });
+
+        ws.on('close', () => {
+            clearTimeout(handshakeTimer);
+            this.pendingSockets.delete(ws);
+            if (this.session && this.session.ws === ws) {
+                this.cleanupSession(this.session, new ChromeRequestError('offline', 'Chrome extension disconnected'));
+            }
+        });
+
+        ws.on('error', () => {
+            clearTimeout(handshakeTimer);
+            this.pendingSockets.delete(ws);
+            if (this.session && this.session.ws === ws) {
+                this.cleanupSession(this.session, new ChromeRequestError('offline', 'Chrome WebSocket error'));
+            }
+        });
+    }
+
+    private async promoteSession(ws: WebSocket, extensionId: string, version: string): Promise<void> {
+        const pairing = this.options.getPairing();
+        if (!pairing) {
+            ws.close(1008, 'unpaired');
+            return;
+        }
+        if (!pairing.extensionId) {
+            try {
+                await this.options.onPinExtension(extensionId);
+            } catch {
+                ws.close(1011, 'pin_failed');
+                return;
+            }
+        } else if (pairing.extensionId !== extensionId) {
+            ws.close(1008, 'extension_mismatch');
+            return;
+        }
+        if (ws.readyState !== WebSocket.OPEN) return;
+
+        if (this.session && this.session.ws !== ws) {
+            const old = this.session;
+            this.cleanupSession(old, new ChromeRequestError('offline', 'Replaced by reconnected Chrome session'));
+            try { old.ws.close(1000, 'replaced'); } catch { /* ignore */ }
+        }
+
+        const heartbeatTimeoutMs = this.options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
+        const livenessTimer = setInterval(() => {
+            if (!this.session || this.session.ws !== ws) return;
+            if (Date.now() - this.session.lastSeen > heartbeatTimeoutMs) {
+                ws.terminate();
+            }
+        }, Math.min(20_000, Math.max(1_000, Math.floor(heartbeatTimeoutMs / 3))));
+        livenessTimer.unref?.();
+
+        this.session = {
+            ws,
+            extensionId,
+            version,
+            lastSeen: Date.now(),
+            livenessTimer,
+        };
+        this.sendJson(ws, { type: 'ready' });
+        this.emit('connected', { extensionId, version });
+    }
+
+    private cleanupSession(session: AuthSession, err: Error): void {
+        clearInterval(session.livenessTimer);
+        if (this.session === session) {
+            this.session = null;
+        }
+        if (this.activeResolve) {
+            const pending = this.activeResolve;
+            this.activeResolve = null;
+            clearTimeout(pending.timer);
+            pending.reject(err);
+        }
+        if (this.activeFetch) {
+            this.abortActiveFetch(err);
+        }
+        this.emit('disconnected');
+    }
+
+    private parseTextMessage(data: RawData): FromChrome | undefined {
+        try {
+            const text = typeof data === 'string'
+                ? data
+                : Buffer.isBuffer(data)
+                    ? data.toString('utf8')
+                    : Buffer.concat(data as Buffer[]).toString('utf8');
+            const parsed = JSON.parse(text);
+            const validated = fromChromeSchema.safeParse(parsed);
+            if (!validated.success) return undefined;
+            return validated.data;
+        } catch {
+            return undefined;
+        }
+    }
+
+    private sendJson(ws: WebSocket, msg: FromService): void {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        ws.send(JSON.stringify(msg));
+    }
+
+    private resetFetchIdleTimer(fetchState: ActiveFetch): void {
+        clearTimeout(fetchState.idleTimer);
+        const idleMs = Math.min(
+            this.options.fetchIdleTimeoutMs ?? DEFAULT_FETCH_IDLE_TIMEOUT_MS,
+            this.options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS,
+        );
+        fetchState.idleTimer = setTimeout(() => {
+            if (this.activeFetch === fetchState) {
+                this.abortActiveFetch(new ChromeRequestError('blocked_download', 'Chrome fetch stalled (idle timeout)'));
+            }
+        }, idleMs);
+        fetchState.idleTimer.unref?.();
+    }
+
+    private handleAuthenticatedMessage(ws: WebSocket, msg: FromChrome): void {
+        if (msg.type === 'ping') {
+            this.sendJson(ws, { type: 'pong' });
+            return;
+        }
+        if (msg.type === 'hello' || msg.type === 'auth') {
+            if (this.activeFetch) {
+                this.abortActiveFetch(new ChromeRequestError('blocked_download', 'Unexpected handshake frame during fetch'));
+            }
+            return;
+        }
+
+        if (msg.type === 'sources') {
+            if (!this.activeResolve || !bindingMatches(this.activeResolve.binding, msg)) {
+                return;
+            }
+            const req = this.activeResolve;
+            this.activeResolve = null;
+            clearTimeout(req.timer);
+
+            const candidates: Array<{ index: number; url: string }> = [];
+            msg.urls.forEach((u, index) => {
+                if (isAllowedMediaUrl(u, req.binding.platform)) {
+                    candidates.push({ index, url: u });
+                }
+            });
+            req.resolve({
+                binding: req.binding,
+                tabId: msg.tabId,
+                id: msg.id,
+                urls: candidates.map(c => c.url),
+                candidates,
+                title: msg.title,
+                author: msg.author,
+                ...(msg.duration !== undefined ? { duration: msg.duration } : {}),
+            });
+            return;
+        }
+
+        if (msg.type === 'error') {
+            if (this.activeFetch && bindingMatches(this.activeFetch.binding, msg) && this.activeFetch.tabId === msg.tabId) {
+                this.abortActiveFetch(new ChromeRequestError(msg.reason, `Chrome fetch error: ${msg.reason}`, {
+                    retryAfter: msg.retryAfter,
+                    tabId: msg.tabId,
+                }));
+                return;
+            }
+            if (this.activeResolve && bindingMatches(this.activeResolve.binding, msg)) {
+                const req = this.activeResolve;
+                this.activeResolve = null;
+                clearTimeout(req.timer);
+                req.reject(new ChromeRequestError(msg.reason, `Chrome resolve error: ${msg.reason}`, {
+                    retryAfter: msg.retryAfter,
+                    tabId: msg.tabId,
+                }));
+                return;
+            }
+            return;
+        }
+
+        if (msg.type === 'begin') {
+            if (!this.activeFetch || !bindingMatches(this.activeFetch.binding, msg) || this.activeFetch.tabId !== msg.tabId) {
+                return;
+            }
+            if (this.activeFetch.started) {
+                this.abortActiveFetch(new ChromeRequestError('blocked_download', 'Duplicate begin frame during fetch'));
+                return;
+            }
+            this.activeFetch.started = true;
+            if (msg.bytes !== undefined) {
+                this.activeFetch.expectedBytes = msg.bytes;
+            }
+            this.resetFetchIdleTimer(this.activeFetch);
+            return;
+        }
+
+        if (msg.type === 'end') {
+            if (!this.activeFetch || !bindingMatches(this.activeFetch.binding, msg) || this.activeFetch.tabId !== msg.tabId) {
+                return;
+            }
+            const fetchState = this.activeFetch;
+            if (!fetchState.started) {
+                this.abortActiveFetch(new ChromeRequestError('blocked_download', 'Received end frame before begin'));
+                return;
+            }
+            this.activeFetch = null;
+            clearTimeout(fetchState.totalTimer);
+            clearTimeout(fetchState.idleTimer);
+            if (fetchState.pausedForBackpressure) {
+                fetchState.pausedForBackpressure = false;
+                try { fetchState.ws.resume(); } catch { /* ignore */ }
+            }
+            void fetchState.writeChain.then(async () => {
+                if (fetchState.aborted) return;
+                await fetchState.fileHandle.close();
+                if (fetchState.receivedBytes === 0 || fetchState.receivedBytes !== msg.bytes) {
+                    await fsp.unlink(fetchState.partPath).catch(() => {});
+                    fetchState.reject(new ChromeRequestError('blocked_download', 'Browser fetch byte count mismatch'));
+                    return;
+                }
+                if (fetchState.expectedBytes !== undefined && fetchState.expectedBytes !== fetchState.receivedBytes) {
+                    await fsp.unlink(fetchState.partPath).catch(() => {});
+                    fetchState.reject(new ChromeRequestError('blocked_download', 'Browser fetch truncated relative to begin bytes'));
+                    return;
+                }
+                fetchState.resolve(fetchState.receivedBytes);
+            }).catch(async err => {
+                await fetchState.fileHandle.close().catch(() => {});
+                await fsp.unlink(fetchState.partPath).catch(() => {});
+                fetchState.reject(err instanceof Error ? err : new ChromeRequestError('blocked_download', 'Browser fetch write failed'));
+            });
+        }
+    }
+
+    private handleBinaryFrame(data: RawData): void {
+        if (!this.activeFetch) {
+            return;
+        }
+        const fetchState = this.activeFetch;
+        if (!fetchState.started) {
+            this.abortActiveFetch(new ChromeRequestError('blocked_download', 'Unexpected binary frame before begin'));
+            return;
+        }
+        const buf = Buffer.isBuffer(data)
+            ? data
+            : Array.isArray(data)
+                ? Buffer.concat(data)
+                : Buffer.from(data);
+        if (buf.length > MAX_BINARY_CHUNK_BYTES) {
+            this.abortActiveFetch(new ChromeRequestError('blocked_download', 'Binary chunk exceeded 64 KiB limit'));
+            return;
+        }
+
+        this.resetFetchIdleTimer(fetchState);
+        fetchState.receivedBytes += buf.length;
+        fetchState.inFlightBytes += buf.length;
+
+        // Apply WS socket backpressure when disk write queue exceeds high-water mark.
+        if (!fetchState.pausedForBackpressure && fetchState.inFlightBytes >= BACKPRESSURE_HIGH_WATER_BYTES) {
+            fetchState.pausedForBackpressure = true;
+            try { fetchState.ws.pause(); } catch { /* ignore */ }
+        }
+
+        const minFreeBytes = this.options.minFreeBytes ?? DEFAULT_MIN_FREE_BYTES;
+        fetchState.writeChain = fetchState.writeChain.then(async () => {
+            if (fetchState.aborted) return;
+            fetchState.sinceSpaceCheck += buf.length;
+            if (fetchState.sinceSpaceCheck >= SPACE_CHECK_INTERVAL_BYTES) {
+                fetchState.sinceSpaceCheck = 0;
+                const space = await checkDirWritableAndSpace(fetchState.partDir);
+                if (space.freeBytes !== null && space.freeBytes < minFreeBytes) {
+                    throw new BridgeError('insufficient_space', 'Insufficient disk space during browser fetch');
+                }
+            }
+            await writeAll(fetchState.fileHandle, buf);
+            fetchState.inFlightBytes = Math.max(0, fetchState.inFlightBytes - buf.length);
+            if (fetchState.pausedForBackpressure && fetchState.inFlightBytes <= BACKPRESSURE_LOW_WATER_BYTES && !fetchState.aborted) {
+                fetchState.pausedForBackpressure = false;
+                try { fetchState.ws.resume(); } catch { /* ignore */ }
+            }
+        }).catch(err => {
+            this.abortActiveFetch(err instanceof Error ? err : new ChromeRequestError('blocked_download', 'Disk write error during browser fetch'));
+        });
+    }
+
+    private abortActiveFetch(err: Error): void {
+        const fetchState = this.activeFetch;
+        if (!fetchState) return;
+        this.activeFetch = null;
+        fetchState.aborted = true;
+        clearTimeout(fetchState.totalTimer);
+        clearTimeout(fetchState.idleTimer);
+        if (fetchState.pausedForBackpressure) {
+            fetchState.pausedForBackpressure = false;
+            try { fetchState.ws.resume(); } catch { /* ignore */ }
+        }
+        void fetchState.writeChain.finally(async () => {
+            await fetchState.fileHandle.close().catch(() => {});
+            await fsp.unlink(fetchState.partPath).catch(() => {});
+            fetchState.reject(err);
+        });
+    }
+
+    sendRelease(binding: Binding): void {
+        if (this.session && this.session.ws.readyState === WebSocket.OPEN) {
+            this.sendJson(this.session.ws, { ...binding, type: 'release' });
+        }
+    }
+
+    async withBoundSession<T>(
+        params: { taskId: string; platform: Platform; expectedId: string; page: string },
+        fn: (resolved: ResolvedSources, fetchIndexToPart: (index: number, partPath: string) => Promise<number>) => Promise<T>,
+    ): Promise<T> {
+        if (!isAllowedPageUrl(params.page, params.platform)) {
+            throw new BridgeError('invalid_page', 'Page URL is outside allowed platform boundaries');
+        }
+        if (!this.connected || !this.session) {
+            throw new ChromeRequestError('offline', 'Chrome extension is offline');
+        }
+        if (this.busy) {
+            throw new BridgeError('chrome_busy', 'Another Chrome request is already in progress');
+        }
+
+        this.busy = true;
+        this.generation += 1;
+        const binding: Binding = {
+            requestId: crypto.randomUUID(),
+            taskId: params.taskId,
+            platform: params.platform,
+            expectedId: params.expectedId,
+            generation: this.generation,
+        };
+
+        try {
+            const resolved = await this.performResolve(binding, params.page);
+            const fetchIndexToPart = async (index: number, partPath: string): Promise<number> => {
+                return this.performFetch(binding, resolved.tabId, index, partPath);
+            };
+            return await fn(resolved, fetchIndexToPart);
+        } finally {
+            this.sendRelease(binding);
+            this.busy = false;
+        }
+    }
+
+    private performResolve(binding: Binding, page: string): Promise<ResolvedSources> {
+        if (!this.connected || !this.session) {
+            return Promise.reject(new ChromeRequestError('offline', 'Chrome extension is offline'));
+        }
+        const ws = this.session.ws;
+        const timeoutMs = this.options.resolveTimeoutMs ?? DEFAULT_RESOLVE_TIMEOUT_MS;
+
+        return new Promise<ResolvedSources>((resolve, reject) => {
+            const timer = setTimeout(() => {
+                if (this.activeResolve?.binding.requestId === binding.requestId) {
+                    this.activeResolve = null;
+                    reject(new ChromeRequestError('blocked_download', 'Chrome resolve timed out'));
+                }
+            }, timeoutMs);
+            timer.unref?.();
+
+            this.activeResolve = { binding, timer, resolve, reject };
+            this.sendJson(ws, { ...binding, type: 'resolve', page });
+        });
+    }
+
+    private async performFetch(binding: Binding, tabId: number, index: number, partPath: string): Promise<number> {
+        if (!this.connected || !this.session) {
+            throw new ChromeRequestError('offline', 'Chrome extension is offline');
+        }
+        if (this.activeFetch) {
+            throw new BridgeError('fetch_busy', 'Only one browser fetch is allowed at a time');
+        }
+        const partDir = path.dirname(partPath);
+        const minFreeBytes = this.options.minFreeBytes ?? DEFAULT_MIN_FREE_BYTES;
+        const space = await checkDirWritableAndSpace(partDir);
+        if (!space.writable) {
+            throw new BridgeError('insufficient_space', 'Target directory is not writable for browser fetch');
+        }
+        if (space.freeBytes !== null && space.freeBytes < minFreeBytes) {
+            throw new BridgeError('insufficient_space', 'Insufficient disk space before browser fetch');
+        }
+
+        const ws = this.session.ws;
+        const fileHandle = await fsp.open(partPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+        const totalTimeoutMs = this.options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+        const idleTimeoutMs = Math.min(this.options.fetchIdleTimeoutMs ?? DEFAULT_FETCH_IDLE_TIMEOUT_MS, totalTimeoutMs);
+
+        return new Promise<number>((resolve, reject) => {
+            const totalTimer = setTimeout(() => {
+                if (this.activeFetch?.binding.requestId === binding.requestId) {
+                    this.abortActiveFetch(new ChromeRequestError('blocked_download', 'Chrome fetch timed out'));
+                }
+            }, totalTimeoutMs);
+            totalTimer.unref?.();
+
+            const idleTimer = setTimeout(() => {
+                if (this.activeFetch?.binding.requestId === binding.requestId) {
+                    this.abortActiveFetch(new ChromeRequestError('blocked_download', 'Chrome fetch stalled before begin'));
+                }
+            }, idleTimeoutMs);
+            idleTimer.unref?.();
+
+            this.activeFetch = {
+                binding,
+                tabId,
+                ws,
+                fileHandle,
+                partPath,
+                partDir,
+                started: false,
+                receivedBytes: 0,
+                inFlightBytes: 0,
+                sinceSpaceCheck: 0,
+                pausedForBackpressure: false,
+                writeChain: Promise.resolve(),
+                aborted: false,
+                totalTimer,
+                idleTimer,
+                resolve,
+                reject,
+            };
+            this.sendJson(ws, { ...binding, tabId, type: 'fetch', index });
+        });
+    }
+}

@@ -9,13 +9,19 @@
 在原帖挑几张图存到同一文件夹，把素材和出处一起收进 Eagle，或把博主主页整理成选题表。<br>
 桌面版 Chrome 扩展 · 无需注册 · 支持本地下载和 Excel 导出
 
-**[下载 Chrome 安装包 · v0.3.2](https://github.com/BYtheway1112/jiancai/releases/download/v0.3.2/jiancai-chrome-0.3.2.zip)**　·　[安装与更新](#安装与更新)　·　[保存到哪里](#保存到哪里)　·　[最新版本](https://github.com/BYtheway1112/jiancai/releases/latest)
+**[下载 Chrome 稳定版 · v0.3.2](https://github.com/BYtheway1112/jiancai/releases/download/v0.3.2/jiancai-chrome-0.3.2.zip)**　·　[安装与更新](#安装与更新)　·　[保存到哪里](#保存到哪里)　·　[最新版本](https://github.com/BYtheway1112/jiancai/releases/latest)
 
 </div>
 
 ![简采选图实演，原帖停在第 3 张，右侧勾选第 1、3、5 张，直接保存到同一目录](./docs/images/selection.webp)
 
 <p align="center"><sub>在 6 张图里选中第 1、3、5 张，一次保存。示例插画来自模拟帖子，工具栏和选图面板为简采实际界面。</sub></p>
+
+## 本机视频归档
+
+0.4.0 提供可选的 [macOS Bridge 与 MCP 安装指南](./bridge/README.md)。日常手动采集无需安装服务。完成本机目录授权和 Chrome 配对后，可通过 CLI 或 MCP 提交单条视频或 Excel 批次。只读取“小红书视频”和“抖音视频”。先用 `jiancai archive --input "示例.xlsx" --dry-run` 查看预检结果。
+
+任务由本机服务保存。可以关闭客户端，稍后用任务编号查看进度和报告。补链时浏览器可能打开后台作品页，遇到登录或验证请按提示处理。请只归档获准保存的内容。
 
 ## 保存到哪里
 

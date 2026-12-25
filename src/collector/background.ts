@@ -1,3 +1,4 @@
+import {registerBridge,bridgeSettings} from './bridge';
 import type {DownloadSettings} from './download-types';
 import {settingsFrom} from './download-settings';
 import {fetchDouyinVideo} from './douyin-video';
@@ -30,6 +31,7 @@ export function registerCollector(){
  initQueue();
  // Config and credentials must not be readable through storage from content scripts.
  (browser.storage.local as any).setAccessLevel?.({accessLevel:'TRUSTED_CONTEXTS'});
+ registerBridge();
  onMessage('compact',({data:message,sender})=>{
   const {action,data}=message;
   const own=sender.id===browser.runtime.id;
@@ -37,8 +39,9 @@ export function registerCollector(){
   const content=own&&/^https:\/\/www\.(xiaohongshu|douyin)\.com\//.test(sender.url||'');
   const run=async()=>{
    if(!trusted&&!content)throw new Error('来源不受支持');
-   if(['getConfig','saveConfig','tables','fields','ensureFields','saveTarget','savePreferences','saveEagleFolder','saveDownloads','retryDownload','clearDownloads','downloadQueue'].includes(action)&&!trusted)throw new Error('此操作仅限扩展设置页');
+   if(['archiveSettings','getConfig','saveConfig','tables','fields','ensureFields','saveTarget','savePreferences','saveEagleFolder','saveDownloads','retryDownload','clearDownloads','downloadQueue'].includes(action)&&!trusted)throw new Error('此操作仅限扩展设置页');
    switch(action){
+    case 'archiveSettings':return bridgeSettings(data);
     case 'getDownloads':{
      const prefs=await downloadSettings();
      return {prefs,folder:await directoryStatus(),sequence:await nextSequence(prefs.prefix)};

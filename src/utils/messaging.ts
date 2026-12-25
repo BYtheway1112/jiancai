@@ -2,6 +2,7 @@ import { defineExtensionMessaging } from '@webext-core/messaging';
 import type { ImageDownloadRequest } from './image-download';
 
 export interface ProtocolMap {
+    archiveDetail(data: {id:string}): import("../collector/bridge-page").ReadResult;
     compact(data: {action: string; data?: any}): any;
     fetch(data: RequestInit & { url: string }): any;
     extractDyAweme(data: { awemeId: string }): any;

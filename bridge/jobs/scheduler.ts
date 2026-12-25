@@ -1,0 +1,1479 @@
+import crypto from 'node:crypto';
+import EventEmitter from 'node:events';
+import fsp, {constants} from 'node:fs/promises';
+import path from 'node:path';
+import type { Archive, Config, Entry, Failure, Media, Platform, Row } from '../contracts/index.js';
+import {
+    BridgeError,
+    isAllowedMediaUrl,
+    isExistingDir,
+    isSplitTrackUrl,
+    isSuspectedWatermarkUrl,
+    redactSecrets,
+    sha256File,
+    verifyAuthorizedTaskOutput,
+} from '../service/security.js';
+import { ChromeBridgeServer, ChromeRequestError } from '../service/ws.js';
+import { downloadDirectToPart, resolveShortLink, type FetchFn } from './network.js';
+import {
+    defaultAdviceForReason,
+    JobStore,
+    type ItemRecord,
+    type PlatformStates,
+    type TaskRecord,
+    type TaskState,
+} from './store.js';
+
+export type TransientRowSource = {
+    page?: string;
+    direct?: string;
+};
+
+export type SchedulerOptions = {
+    store: JobStore;
+    chrome: ChromeBridgeServer;
+    getArchive: () => Promise<Archive>;
+    getConfig: () => Promise<Config>;
+    fetchFn?: FetchFn;
+    backoffBaseMs?: number;
+    minFreeBytes?: number;
+    maxRefreshRounds?: number;
+    consecutiveDenialPauseThreshold?: number;
+    revisionBatchInterval?: number;
+    /** Optional test hook invoked immediately after archive.commit succeeds and before DB state is updated. */
+    onAfterCommit?: (taskId: string, idx: number, relativePath: string) => void | Promise<void>;
+};
+
+const PERMANENT_FAILURES = new Set<string>([
+    'deleted',
+    'private',
+    'id_conflict',
+    'no_video',
+    'unsupported',
+    'need_source',
+]);
+
+const PLATFORM_PAUSE_REASONS = new Set<Failure>(['login', 'verification', 'restricted']);
+const DEFAULT_MAX_ROUNDS = 3;
+const DEFAULT_DENIAL_THRESHOLD = 3;
+const DEFAULT_REVISION_BATCH_INTERVAL = 25;
+const MAX_TIMEOUT_MS = 2_147_483_647; // Max 32-bit signed int for setTimeout
+
+function escapeRegExp(s: string): string {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isReusableWorkKey(entry: { platform: Platform; id?: string; key: string }): boolean {
+    if (!entry.id) return false;
+    return entry.key === (entry.platform === 'dy' ? 'douyin:' : 'xiaohongshu:') + entry.id;
+}
+
+export function isTaskOwnedPartFile(taskId: string, fileName: string): boolean {
+    const re = new RegExp(`^\\.jiancai-${escapeRegExp(taskId)}-\\d+-[0-9a-f]{12}\\.part$`);
+    return re.test(fileName);
+}
+
+export class JobScheduler extends EventEmitter {
+    private readonly options: SchedulerOptions;
+    private readonly queue: string[] = [];
+    private readonly pendingRequeue = new Set<string>();
+    private readonly transientSources = new Map<string, Map<number, TransientRowSource>>();
+    private readonly failedDirectUrlsByItem = new Map<string, Set<string>>();
+    private readonly failedBrowserUrlsByItem = new Map<string, Set<string>>();
+    private readonly rateLimitTimers = new Map<string, NodeJS.Timeout>();
+    private readonly verifiedHistoryCache = new Map<string, Media>();
+    private activeTaskId: string | null = null;
+    private pumping = false;
+    private stopping = false;
+    private activeAbort: AbortController | null = null;
+
+    constructor(options: SchedulerOptions) {
+        super();
+        this.options = options;
+
+        this.options.chrome.on('connected', () => {
+            if (!this.stopping) {
+                void this.onChromeConnected();
+            }
+        });
+    }
+
+    setTransientSources(taskId: string, rows: Row[]): void {
+        const map = new Map<number, TransientRowSource>();
+        rows.forEach((r, idx) => {
+            if (r.page || r.direct) {
+                map.set(idx, { ...(r.page ? { page: r.page } : {}), ...(r.direct ? { direct: r.direct } : {}) });
+            }
+        });
+        this.transientSources.set(taskId, map);
+    }
+
+    hasTransientSources(taskId: string): boolean {
+        return this.transientSources.has(taskId);
+    }
+
+    enqueue(taskId: string): void {
+        if (this.stopping) return;
+        if (this.activeTaskId === taskId) {
+            // Do NOT drop self-enqueue while currently active (e.g. mid-task WS reconnect or 429 timer)!
+            this.pendingRequeue.add(taskId);
+            return;
+        }
+        if (this.queue.includes(taskId)) return;
+        this.queue.push(taskId);
+        void this.pump();
+    }
+
+    async stop(): Promise<void> {
+        this.stopping = true;
+        this.activeAbort?.abort();
+        for (const t of this.rateLimitTimers.values()) clearTimeout(t);
+        this.rateLimitTimers.clear();
+        this.queue.length = 0;
+        this.pendingRequeue.clear();
+
+        const start = Date.now();
+        while (this.pumping && Date.now() - start < 5000) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+
+        if (this.activeTaskId) {
+            const task = this.options.store.getTask(this.activeTaskId);
+            if (task && (task.state === 'running' || task.state === 'queued')) {
+                this.options.store.updateTaskState(task.taskId, 'interrupted', { bumpRevision: true });
+                this.notifyRevision(task.taskId);
+            }
+        }
+        this.emit('stopped');
+    }
+
+    async waitForRevision(taskId: string, sinceRevision: number, waitMs: number): Promise<void> {
+        const cappedWait = Math.min(Math.max(0, waitMs), 30_000);
+        const task = this.options.store.getTask(taskId);
+        if (!task || cappedWait <= 0) return;
+        if (task.revision > sinceRevision) return;
+        if (task.state === 'completed' || task.state === 'partial' || task.state === 'failed') return;
+
+        await new Promise<void>(resolve => {
+            const onRev = (changedTaskId: string) => {
+                if (changedTaskId !== taskId) return;
+                const latest = this.options.store.getTask(taskId);
+                if (!latest || latest.revision > sinceRevision) {
+                    cleanup();
+                    resolve();
+                }
+            };
+            const onStop = () => {
+                cleanup();
+                resolve();
+            };
+            const timer = setTimeout(() => {
+                cleanup();
+                resolve();
+            }, cappedWait);
+            timer.unref?.();
+
+            const cleanup = () => {
+                clearTimeout(timer);
+                this.off('revision', onRev);
+                this.off('stopped', onStop);
+            };
+
+            this.on('revision', onRev);
+            this.on('stopped', onStop);
+        });
+    }
+
+    private notifyRevision(taskId: string): void {
+        this.emit('revision', taskId);
+    }
+
+    /**
+     * Startup crash-window reconciliation:
+     * 1. Marks previously running/queued tasks as interrupted.
+     * 2. Reconciles pending commits ONLY after verifying the output alias still points to the same real directory.
+     * 3. Cleans up ONLY task-owned temporary .part files (never arbitrary user .part files!).
+     * 4. Reschedules any active 429 rate-limit timers for paused tasks.
+     */
+    async reconcileOnStartup(): Promise<{ reconciled: number; interruptedTasks: string[] }> {
+        const interrupted = this.options.store.markRunningTasksInterruptedOnStartup();
+        const config = await this.options.getConfig();
+        const pending = this.options.store.listPendingCommits();
+        let reconciled = 0;
+
+        if (pending.length > 0 || interrupted.length > 0) {
+            const archive = await this.options.getArchive();
+            for (const item of pending) {
+                const task = this.options.store.getTask(item.taskId);
+                if (!task) continue;
+                try {
+                    await verifyAuthorizedTaskOutput(task.outputAlias, task.outputDir, task.kind, config);
+                } catch {
+                    // Output alias revoked or replaced with symlink -> refuse to touch disk!
+                    this.options.store.clearPendingCommit(task.taskId, item.idx);
+                    continue;
+                }
+                const ok = await this.reconcilePendingCommitItem(task, item, archive);
+                if (ok) reconciled += 1;
+            }
+
+            for (const task of interrupted) {
+                try {
+                    await verifyAuthorizedTaskOutput(task.outputAlias, task.outputDir, task.kind, config);
+                    await this.cleanupTaskOwnedParts(task.taskId, task.outputDir, archive);
+                } catch {
+                    // Never touch disk when output alias authorization is invalid.
+                }
+            }
+        }
+
+        this.rescheduleRateLimitTimers();
+        return { reconciled, interruptedTasks: interrupted.map(t => t.taskId) };
+    }
+
+    rescheduleRateLimitTimers(): void {
+        const pausedTasks = this.options.store.listTasksByStates(['paused']);
+        for (const task of pausedTasks) {
+            for (const p of ['xhs', 'dy'] as Platform[]) {
+                const ps = task.platformStates[p];
+                if (ps?.state === 'paused' && ps.reason === 'rate_limit' && ps.resumeAfterMs) {
+                    this.scheduleRateLimitWake(task.taskId, p, ps.resumeAfterMs);
+                }
+            }
+        }
+    }
+
+    async reconcileTask(taskId: string): Promise<{ reconciled: number }> {
+        const task = this.options.store.getTask(taskId);
+        if (!task) return { reconciled: 0 };
+        const config = await this.options.getConfig();
+        await verifyAuthorizedTaskOutput(task.outputAlias, task.outputDir, task.kind, config);
+
+        const archive = await this.options.getArchive();
+        const items = this.options.store.getItems(taskId);
+        let reconciled = 0;
+        for (const item of items) {
+            if (item.pendingCommitMedia) {
+                if (await this.reconcilePendingCommitItem(task, item, archive)) {
+                    reconciled += 1;
+                }
+            }
+        }
+        return { reconciled };
+    }
+
+    private async reconcilePendingCommitItem(task: TaskRecord, item: ItemRecord, archive: Archive): Promise<boolean> {
+        const media = item.pendingCommitMedia;
+        if (!media) return false;
+
+
+        if (!(await isExistingDir(task.outputDir))) {
+            this.options.store.clearPendingCommit(task.taskId, item.idx);
+            return false;
+        }
+
+        let platformDir: string;
+        try {
+            platformDir = await archive.directory(task.outputDir, item.entry.platform);
+        } catch {
+            this.options.store.clearPendingCommit(task.taskId, item.idx);
+            return false;
+        }
+
+        if (item.pendingCommitPart && path.dirname(item.pendingCommitPart) === platformDir &&
+            isTaskOwnedPartFile(task.taskId, path.basename(item.pendingCommitPart))) {
+            await fsp.unlink(item.pendingCommitPart).catch(() => {});
+        }
+        const matchedRelPath = await this.findCommittedFileByMedia(task.outputDir, platformDir, item.entry, media, archive);
+        if (matchedRelPath) {
+            this.options.store.updateItem(
+                task.taskId,
+                item.idx,
+                {
+                    status: 'downloaded',
+                    relativePath: matchedRelPath,
+                    media,
+                    route: item.pendingCommitRoute ?? 'direct',
+                    reason: null,
+                    stage: null,
+                    advice: null,
+                    clearPendingCommit: true,
+                },
+                true,
+            );
+            const updated = this.options.store.getItem(task.taskId, item.idx);
+            if (updated) {
+                await archive.append(task.outputDir, updated.entry).catch(() => {});
+            }
+            this.notifyRevision(task.taskId);
+            return true;
+        }
+
+        this.options.store.clearPendingCommit(task.taskId, item.idx);
+        return false;
+    }
+
+    private async findCommittedFileByMedia(
+        rootDir: string,
+        platformDir: string,
+        entry: Entry,
+        media: Media,
+        archive: Archive,
+    ): Promise<string | undefined> {
+        let dirEntries: string[];
+        try {
+            dirEntries = await fsp.readdir(platformDir);
+        } catch {
+            return undefined;
+        }
+
+        const idPrefix = entry.id ? `${entry.id}_` : '';
+        const sorted = dirEntries
+            .filter(name => !name.endsWith('.part'))
+            .sort((a, b) => {
+                const aMatch = idPrefix && a.startsWith(idPrefix) ? 0 : 1;
+                const bMatch = idPrefix && b.startsWith(idPrefix) ? 0 : 1;
+                return aMatch - bMatch;
+            });
+
+        for (const name of sorted) {
+            const fullPath = path.join(platformDir, name);
+            try {
+                const st = await fsp.lstat(fullPath);
+                if (st.isSymbolicLink() || !st.isFile() || st.size !== media.bytes) continue;
+                const digest = await sha256File(fullPath);
+                if (digest !== media.sha256) continue;
+                const relativePath = path.relative(rootDir, fullPath).split(path.sep).join('/');
+                const candidate: Entry = {
+                    ...entry,
+                    status: 'downloaded',
+                    relativePath,
+                    media,
+                };
+                if (await archive.reusable(rootDir, candidate)) {
+                    return relativePath;
+                }
+            } catch {
+                // Continue scanning other candidates
+            }
+        }
+        return undefined;
+    }
+
+    /**
+     * Strictly removes ONLY `.jiancai-<taskId>-<idx>-<hex>.part` files created by this task.
+     * Never deletes arbitrary user `.part` files!
+     */
+    private async cleanupTaskOwnedParts(taskId: string, rootDir: string, archive: Archive): Promise<void> {
+        if (!(await isExistingDir(rootDir))) return;
+        for (const platform of ['xhs', 'dy'] as Platform[]) {
+            try {
+                const dir = await archive.directory(rootDir, platform);
+                const files = await fsp.readdir(dir);
+                for (const name of files) {
+                    if (isTaskOwnedPartFile(taskId, name)) {
+                        await fsp.unlink(path.join(dir, name)).catch(() => {});
+                    }
+                }
+            } catch {
+                // Ignore missing subdirs
+            }
+        }
+    }
+
+    private async onChromeConnected(): Promise<void> {
+        // Wake up offline-waiting rows whose OWN platform is NOT paused, even if the OTHER platform IS paused!
+        const candidates = this.options.store.listTasksByStates(['paused', 'running']);
+        for (const task of candidates) {
+            const items = this.options.store.getItems(task.taskId);
+            const wokenItems = items.filter(i => {
+                if (i.entry.status !== 'waiting' || i.entry.reason !== 'offline') return false;
+                const pState = task.platformStates[i.entry.platform];
+                return pState?.state !== 'paused';
+            });
+            if (!wokenItems.length) continue;
+
+            for (const item of wokenItems) {
+                this.options.store.updateItem(task.taskId, item.idx, {
+                    status: 'pending',
+                    reason: null,
+                    stage: null,
+                    advice: null,
+                });
+            }
+            if (task.state === 'paused') {
+                this.options.store.updateTaskState(task.taskId, 'queued', { bumpRevision: true });
+                this.notifyRevision(task.taskId);
+            }
+            this.enqueue(task.taskId);
+        }
+    }
+
+    scheduleRateLimitWake(taskId: string, platform: Platform, resumeAfterMs: number): void {
+        const timerKey = `${taskId}:${platform}`;
+        const prev = this.rateLimitTimers.get(timerKey);
+        if (prev) clearTimeout(prev);
+
+        const remainingMs = resumeAfterMs - Date.now();
+        if (remainingMs <= 0) {
+            this.onRateLimitExpired(taskId, platform);
+            return;
+        }
+
+        // Preserve full Retry-After without truncating; chunk timers exceeding 32-bit setTimeout limit.
+        const stepMs = Math.min(remainingMs, MAX_TIMEOUT_MS);
+        const timer = setTimeout(() => {
+            this.rateLimitTimers.delete(timerKey);
+            if (this.stopping) return;
+            if (Date.now() < resumeAfterMs) {
+                this.scheduleRateLimitWake(taskId, platform, resumeAfterMs);
+                return;
+            }
+            this.onRateLimitExpired(taskId, platform);
+        }, stepMs);
+        timer.unref?.();
+        this.rateLimitTimers.set(timerKey, timer);
+    }
+
+    private onRateLimitExpired(taskId: string, platform: Platform): void {
+        if (this.stopping) return;
+        const t = this.options.store.getTask(taskId);
+        if (!t) return;
+        const ps = t.platformStates[platform];
+        if (!ps || ps.state !== 'paused' || ps.reason !== 'rate_limit') return;
+        if (ps.resumeAfterMs && Date.now() < ps.resumeAfterMs) {
+            this.scheduleRateLimitWake(taskId, platform, ps.resumeAfterMs);
+            return;
+        }
+
+        const states: PlatformStates = {
+            ...t.platformStates,
+            [platform]: { state: 'running', consecutiveDenials: 0 },
+        };
+        const items = this.options.store.getItems(taskId);
+        let wokeAny = false;
+        for (const it of items) {
+            if (it.entry.platform === platform && it.entry.status === 'waiting' && it.entry.reason === 'rate_limit') {
+                this.options.store.updateItem(taskId, it.idx, {
+                    status: 'pending',
+                    reason: null,
+                    stage: null,
+                    advice: null,
+                });
+                wokeAny = true;
+            } else if (it.entry.platform === platform && it.entry.status === 'pending') {
+                wokeAny = true;
+            }
+        }
+        this.options.store.updatePlatformStates(taskId, states, true);
+        if (wokeAny) {
+            if (t.state === 'paused') {
+                this.options.store.updateTaskState(taskId, 'queued', { bumpRevision: true });
+            }
+            this.enqueue(taskId);
+        }
+        this.notifyRevision(taskId);
+    }
+
+    private async pump(): Promise<void> {
+        if (this.pumping || this.stopping) return;
+        this.pumping = true;
+        try {
+            while (!this.stopping && this.queue.length > 0) {
+                const taskId = this.queue.shift()!;
+                this.pendingRequeue.delete(taskId);
+                this.activeTaskId = taskId;
+                this.activeAbort = new AbortController();
+                try {
+                    await this.runTask(taskId, this.activeAbort.signal);
+                } catch (err) {
+                    if (!this.stopping) {
+                        const task = this.options.store.getTask(taskId);
+                        if (task && (task.state === 'running' || task.state === 'queued')) {
+                            if (err instanceof BridgeError && err.code === 'unauthorized_output') {
+                                this.options.store.saveReportError(taskId, err.message, false);
+                            }
+                            this.options.store.updateTaskState(taskId, 'failed', { bumpRevision: true });
+                            this.notifyRevision(taskId);
+                        }
+                    }
+                } finally {
+                    this.activeTaskId = null;
+                    this.activeAbort = null;
+                    if (this.pendingRequeue.delete(taskId) && !this.stopping && !this.queue.includes(taskId)) {
+                        this.queue.push(taskId);
+                    }
+                }
+            }
+        } finally {
+            this.pumping = false;
+        }
+    }
+
+    private async runTask(taskId: string, signal: AbortSignal): Promise<void> {
+        const task = this.options.store.getTask(taskId);
+        if (!task) return;
+
+        const config = await this.options.getConfig();
+        // Verify output alias is still authorized & un-symlinked BEFORE touching disk!
+        await verifyAuthorizedTaskOutput(task.outputAlias, task.outputDir, task.kind, config);
+        await fsp.mkdir(task.outputDir, { recursive: true });
+        // Preserve pre-existing reports before this task first writes to its authorized batch directory.
+        if (!task.reportIndex) {
+            for (const name of ['归档索引.xlsx','归档索引.csv','失败清单.csv','manifest.jsonl']) {
+                const file = path.join(task.outputDir,name);
+                try {
+                    const st = await fsp.lstat(file);
+                    if (!st.isFile() || st.nlink !== 1) throw new BridgeError('unsafe_report','请移除报告位置上的链接或特殊文件');
+                    await fsp.copyFile(file,file+'.'+taskId+'.bak',constants.COPYFILE_EXCL);
+                } catch (error) {
+                    if (!['ENOENT','EEXIST'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
+                }
+            }
+        }
+
+        const archive = await this.options.getArchive();
+
+        // Transition to running (preserving any platform still paused!)
+        const platformStates: PlatformStates = { ...task.platformStates };
+        for (const p of Object.keys(platformStates) as Platform[]) {
+            if (platformStates[p]?.state === 'idle') {
+                platformStates[p] = { ...platformStates[p]!, state: 'running' };
+            }
+        }
+        this.options.store.updateTaskState(taskId, 'running', { bumpRevision: true, platformStates });
+        this.notifyRevision(taskId);
+
+        // Load history candidates ONLY if outputDir already exists (guarding against archive.history creating dirs).
+        let historyEntries: Entry[] = [];
+        if (await isExistingDir(task.outputDir)) {
+            try {
+                historyEntries = await archive.history(task.outputDir);
+            } catch {
+                historyEntries = [];
+            }
+        }
+        // Only index historical candidates with a real work ID (NEVER cross-workbook sheet:row!).
+        const historyByKey = new Map<string, Entry[]>();
+        const historyBySha = new Map<string, Entry>();
+        for (const h of historyEntries) {
+            if (!h.relativePath || !h.media?.sha256) continue;
+            if (isReusableWorkKey(h)) {
+                const list = historyByKey.get(h.key) ?? [];
+                list.push(h);
+                historyByKey.set(h.key, list);
+            }
+            if (!historyBySha.has(h.media.sha256)) {
+                historyBySha.set(h.media.sha256, h);
+            }
+        }
+
+        // Track verified entries already confirmed in this batch (by ID-bearing key and by sha256)
+        const batchByKey = new Map<string, Entry>();
+        const batchBySha = new Map<string, Entry>();
+        const initialItems = this.options.store.getItems(taskId);
+        for (const item of initialItems) {
+            if ((item.entry.status === 'downloaded' || item.entry.status === 'reused') && item.entry.relativePath && item.entry.media?.sha256) {
+                if (isReusableWorkKey(item.entry)) batchByKey.set(item.entry.key, item.entry);
+                batchBySha.set(item.entry.media.sha256, item.entry);
+            }
+        }
+
+        const batchInterval = this.options.revisionBatchInterval ?? DEFAULT_REVISION_BATCH_INTERVAL;
+        let processedSinceBump = 0;
+        const warmupRemaining = new Set<Platform>(['xhs', 'dy']);
+
+        // Loop passes so mid-task WS reconnects / 429 expirations run immediately without stalling.
+        while (!signal.aborted && !this.stopping) {
+            const passItems = this.options.store.getItems(taskId);
+            const currentTaskBeforePass = this.options.store.getTask(taskId)!;
+            const order = this.buildInterleavedOrder(passItems, currentTaskBeforePass.platformStates);
+            if (!order.length) break;
+
+            let didWorkInPass = false;
+            for (const idx of order) {
+                if (signal.aborted || this.stopping) {
+                    this.options.store.updateTaskState(taskId, 'interrupted', { bumpRevision: true });
+                    this.notifyRevision(taskId);
+                    return;
+                }
+
+                const currentTask = this.options.store.getTask(taskId)!;
+                const item = this.options.store.getItem(taskId, idx);
+                if (!item || item.entry.status !== 'pending') continue;
+
+                const pState = currentTask.platformStates[item.entry.platform];
+                if (pState?.state === 'paused') {
+                    if (pState.reason === 'rate_limit' && pState.resumeAfterMs && Date.now() >= pState.resumeAfterMs) {
+                        const updatedStates: PlatformStates = {
+                            ...currentTask.platformStates,
+                            [item.entry.platform]: { state: 'running', consecutiveDenials: 0 },
+                        };
+                        this.options.store.updatePlatformStates(taskId, updatedStates, true);
+                        this.notifyRevision(taskId);
+                    } else {
+                        continue;
+                    }
+                }
+
+                didWorkInPass = true;
+                await this.processItem(taskId, currentTask, item, {
+                    archive,
+                    config,
+                    batchByKey,
+                    batchBySha,
+                    historyByKey,
+                    historyBySha,
+                    signal,
+                });
+
+                processedSinceBump += 1;
+                const justFinishedWarmup = warmupRemaining.delete(item.entry.platform);
+                if (justFinishedWarmup || processedSinceBump >= batchInterval) {
+                    processedSinceBump = 0;
+                    const latest = this.options.store.getTask(taskId)!;
+                    this.options.store.updateTaskState(taskId, latest.state, { bumpRevision: true });
+                    this.notifyRevision(taskId);
+                }
+            }
+
+            if (!didWorkInPass) break;
+        }
+
+        if (signal.aborted || this.stopping) {
+            this.options.store.updateTaskState(taskId, 'interrupted', { bumpRevision: true });
+            this.notifyRevision(taskId);
+            return;
+        }
+
+        await this.finalizeTask(taskId, archive);
+    }
+
+    private buildInterleavedOrder(items: ItemRecord[], platformStates: PlatformStates): number[] {
+        const byPlatform: Record<Platform, number[]> = { xhs: [], dy: [] };
+        const now = Date.now();
+        for (const item of items) {
+            if (item.entry.status !== 'pending') continue;
+            const ps = platformStates[item.entry.platform];
+            if (ps?.state === 'paused') {
+                if (!(ps.reason === 'rate_limit' && ps.resumeAfterMs && now >= ps.resumeAfterMs)) {
+                    continue;
+                }
+            }
+            byPlatform[item.entry.platform].push(item.idx);
+        }
+        const result: number[] = [];
+        let xi = 0;
+        let di = 0;
+        while (xi < byPlatform.xhs.length || di < byPlatform.dy.length) {
+            if (xi < byPlatform.xhs.length) result.push(byPlatform.xhs[xi++]);
+            if (di < byPlatform.dy.length) result.push(byPlatform.dy[di++]);
+        }
+        return result;
+    }
+
+    /**
+     * Re-verifies an unconfirmed historical manifest candidate with archive.verify() on first reuse,
+     * defeating forged old manifest.jsonl entries pointing to non-video / tampered files.
+     */
+    private async verifyHistoricalCandidate(
+        outputDir: string,
+        cand: Entry,
+        rowForVerify: Row,
+        archive: Archive,
+        config: Config,
+    ): Promise<boolean> {
+        if (!cand.relativePath || !cand.media?.sha256) return false;
+        if (!(await archive.reusable(outputDir, cand))) return false;
+
+        const fullPath = path.resolve(outputDir, cand.relativePath);
+        const cacheKey = JSON.stringify([fullPath,cand.media.sha256,rowForVerify.duration,rowForVerify.hasAudio]);
+        const cached = this.verifiedHistoryCache.get(cacheKey);
+        if (cached) { cand.media = cached; return true; }
+
+        try {
+            const verified = await archive.verify(fullPath, rowForVerify, config);
+            if (verified.bytes !== cand.media.bytes || verified.sha256 !== cand.media.sha256) {
+                return false;
+            }
+            cand.media = verified;
+            this.verifiedHistoryCache.set(cacheKey, verified);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    private async processItem(
+        taskId: string,
+        task: TaskRecord,
+        item: ItemRecord,
+        ctx: {
+            archive: Archive;
+            config: Config;
+            batchByKey: Map<string, Entry>;
+            batchBySha: Map<string, Entry>;
+            historyByKey: Map<string, Entry[]>;
+            historyBySha: Map<string, Entry>;
+            signal: AbortSignal;
+        },
+    ): Promise<void> {
+        const { archive, config, batchByKey, batchBySha, historyByKey, historyBySha, signal } = ctx;
+        const entry = item.entry;
+
+        const source = this.transientSources.get(taskId)?.get(item.idx);
+        const directUrl = source?.direct;
+        const pageUrl = source?.page;
+
+        const rowForArchive: Row = {
+            platform: entry.platform,
+            sheet: entry.sheet,
+            row: entry.row,
+            ...(entry.id ? { id: entry.id } : {}),
+            key: entry.key,
+            title: entry.title,
+            author: entry.author,
+            ...(entry.duration !== undefined ? { duration: entry.duration } : {}),
+            ...(entry.hasAudio !== undefined ? { hasAudio: entry.hasAudio } : {}),
+            ...(pageUrl ? { page: pageUrl } : {}),
+            ...(directUrl ? { direct: directUrl } : {}),
+        };
+
+        // 1. Check in-batch verified reuse by ID-bearing work key (NEVER by sheet:row!)
+        if (isReusableWorkKey(entry)) {
+            const batchReuse = batchByKey.get(entry.key);
+            if (batchReuse && batchReuse.relativePath && batchReuse.media) {
+                if (await archive.reusable(task.outputDir, batchReuse)) {
+                    await this.markReused(taskId, item.idx, batchReuse, task.outputDir, archive);
+                    return;
+                }
+                batchByKey.delete(entry.key);
+            }
+        }
+
+        // 2. Check historical verified reuse ONLY for ID-bearing work keys, with media verify on first reuse!
+        if (isReusableWorkKey(entry)) {
+            const histCandidates = historyByKey.get(entry.key) ?? [];
+            for (const cand of histCandidates) {
+                if (await this.verifyHistoricalCandidate(task.outputDir, cand, rowForArchive, archive, config)) {
+                    await this.markReused(taskId, item.idx, cand, task.outputDir, archive);
+                    batchByKey.set(entry.key, cand);
+                    if (cand.media?.sha256) batchBySha.set(cand.media.sha256, cand);
+                    return;
+                }
+            }
+        }
+
+        if (!directUrl && !pageUrl) {
+            this.options.store.updateItem(taskId, item.idx, {
+                status: 'failed',
+                reason: 'need_source',
+                stage: 'resolve',
+                advice: defaultAdviceForReason('need_source'),
+            });
+            return;
+        }
+
+        // Track already-expired / failed URLs in memory per item across retries & offline wakes (never persisted to DB)
+        const itemFailKey = `${taskId}:${item.idx}`;
+        let failedDirectUrls = this.failedDirectUrlsByItem.get(itemFailKey);
+        if (!failedDirectUrls) {
+            failedDirectUrls = new Set<string>();
+            this.failedDirectUrlsByItem.set(itemFailKey, failedDirectUrls);
+        }
+        let failedBrowserUrls = this.failedBrowserUrlsByItem.get(itemFailKey);
+        if (!failedBrowserUrls) {
+            failedBrowserUrls = new Set<string>();
+            this.failedBrowserUrlsByItem.set(itemFailKey, failedBrowserUrls);
+        }
+
+        // 3. Try row's direct link first — UNLESS it hits known suspected watermark or split-track rules!
+        let sawSuspectedWatermark = false;
+        let sawSplitTrackOnly = false;
+        const directNeedsRefresh = directUrl
+            ? (isSuspectedWatermarkUrl(directUrl, entry.platform) || isSplitTrackUrl(directUrl))
+            : false;
+
+        if (directUrl && isSuspectedWatermarkUrl(directUrl, entry.platform)) {
+            sawSuspectedWatermark = true;
+        }
+        if (directUrl && isSplitTrackUrl(directUrl)) {
+            sawSplitTrackOnly = true;
+        }
+
+        if (directUrl && !directNeedsRefresh && !failedDirectUrls.has(directUrl) && isAllowedMediaUrl(directUrl, entry.platform)) {
+            const directOutcome = await this.tryDownloadAndCommit({
+                taskId,
+                task,
+                idx: item.idx,
+                row: rowForArchive,
+                route: 'direct',
+                downloadToPart: async partPath => {
+                    const res = await downloadDirectToPart(directUrl, entry.platform, partPath, {
+                        fetchFn: this.options.fetchFn,
+                        backoffBaseMs: this.options.backoffBaseMs,
+                        minFreeBytes: this.options.minFreeBytes,
+                        signal,
+                    });
+                    if (!res.ok) {
+                        if (res.kind === 'expired' || res.kind === 'auth_required' || res.kind === 'invalid_media' || res.kind === 'out_of_scope') {
+                            failedDirectUrls.add(directUrl);
+                        }
+                        if (res.kind === 'rate_limit') {
+                            return { ok: false, kind: 'rate_limit', retryAfter: res.retryAfter, message: res.message };
+                        }
+                        if (res.kind === 'insufficient_space') {
+                            return { ok: false, kind: 'insufficient_space', message: res.message };
+                        }
+                        return { ok: false, kind: 'retry_refresh', message: res.message };
+                    }
+                    return { ok: true, bytes: res.bytes };
+                },
+                archive,
+                config,
+                batchByKey,
+                batchBySha,
+                historyBySha,
+            });
+
+            if (directOutcome.kind === 'committed') {
+                this.resetPlatformDenials(taskId, entry.platform);
+                return;
+            }
+            if (directOutcome.kind === 'unverified') {
+                return;
+            }
+            if (directOutcome.kind === 'insufficient_space') {
+                this.pausePlatform(taskId, entry.platform, 'restricted', '磁盘可用空间不足，清理后调用 resume_task');
+                this.options.store.updateItem(taskId, item.idx, {
+                    status: 'waiting',
+                    reason: 'restricted',
+                    stage: 'download',
+                    advice: '磁盘可用空间不足，清理后调用 resume_task',
+                }, true);
+                this.notifyRevision(taskId);
+                return;
+            }
+            if (directOutcome.kind === 'rate_limit') {
+                this.handlePlatformRateLimit(taskId, item.idx, entry.platform, directOutcome.retryAfter);
+                return;
+            }
+        }
+
+        // 4. Refresh via paired Chrome extension (up to maxRefreshRounds = 3)
+        if (!pageUrl) {
+            if (sawSuspectedWatermark) {
+                this.options.store.updateItem(taskId, item.idx, {
+                    status: 'waiting',
+                    reason: 'watermark_choice',
+                    stage: 'resolve',
+                    advice: defaultAdviceForReason('watermark_choice'),
+                });
+                return;
+            }
+            this.options.store.updateItem(taskId, item.idx, {
+                status: 'failed',
+                reason: sawSplitTrackOnly ? 'unsupported' : 'need_source',
+                stage: 'resolve',
+                advice: defaultAdviceForReason(sawSplitTrackOnly ? 'unsupported' : 'need_source'),
+            });
+            return;
+        }
+
+        // Resolve short links with validated hops first (service-side)
+        let resolvedPage: string;
+        try {
+            const hopRes = await resolveShortLink(pageUrl, entry.platform, entry.id, {
+                fetchFn: this.options.fetchFn,
+                signal,
+            });
+            resolvedPage = hopRes.page;
+            if (!rowForArchive.id && hopRes.resolvedId) {
+                rowForArchive.id = hopRes.resolvedId;
+                const newKey = `${entry.platform === 'dy' ? 'douyin' : 'xiaohongshu'}:${hopRes.resolvedId}`;
+                rowForArchive.key = newKey;
+                this.options.store.updateItem(taskId, item.idx, { id: hopRes.resolvedId, key: newKey });
+            }
+        } catch (err: unknown) {
+            const code = err instanceof BridgeError ? err.code : 'blocked_download';
+            const reason: Failure = code === 'id_conflict' ? 'id_conflict' : code === 'out_of_scope' ? 'unsupported' : 'blocked_download';
+            this.options.store.updateItem(taskId, item.idx, {
+                status: 'failed',
+                reason,
+                stage: 'resolve',
+                advice: defaultAdviceForReason(reason),
+            });
+            return;
+        }
+
+        const maxRounds = this.options.maxRefreshRounds ?? DEFAULT_MAX_ROUNDS;
+        let rounds = item.entry.rounds ?? 0;
+
+        while (rounds < maxRounds) {
+            if (signal.aborted || this.stopping) return;
+
+            if (!this.options.chrome.connected) {
+                this.options.store.updateItem(taskId, item.idx, {
+                    status: 'waiting',
+                    reason: 'offline',
+                    stage: 'resolve',
+                    advice: defaultAdviceForReason('offline'),
+                }, true);
+                this.notifyRevision(taskId);
+                return;
+            }
+
+            rounds += 1;
+            this.options.store.updateItem(taskId, item.idx, { rounds });
+
+            try {
+                const outcome = await this.options.chrome.withBoundSession(
+                    {
+                        taskId,
+                        platform: entry.platform,
+                        expectedId: rowForArchive.id ?? '',
+                        page: resolvedPage,
+                    },
+                    async (resolved, fetchIndexToPart) => {
+                        if (rowForArchive.id && resolved.id && resolved.id !== rowForArchive.id) {
+                            return { kind: 'permanent' as const, reason: 'id_conflict' as Failure };
+                        }
+                        if (!rowForArchive.id && resolved.id) {
+                            rowForArchive.id = resolved.id;
+                            rowForArchive.key = `${entry.platform === 'dy' ? 'douyin' : 'xiaohongshu'}:${resolved.id}`;
+                        }
+                        if (resolved.title && !rowForArchive.title) rowForArchive.title = redactSecrets(resolved.title);
+                        if (resolved.author && !rowForArchive.author) rowForArchive.author = redactSecrets(resolved.author);
+                        if (resolved.duration !== undefined && rowForArchive.duration === undefined) {
+                            rowForArchive.duration = resolved.duration;
+                        }
+                        this.options.store.updateItem(taskId, item.idx, {
+                            ...(rowForArchive.id ? { id: rowForArchive.id, key: rowForArchive.key } : {}),
+                            title: rowForArchive.title,
+                            author: rowForArchive.author,
+                            ...(rowForArchive.duration !== undefined ? { duration: rowForArchive.duration } : {}),
+                        });
+
+                        const cleanCandidates: Array<{ index: number; url: string }> = [];
+                        let roundHadWatermark = false;
+                        let roundHadSplit = false;
+
+                        for (const { index, url: u } of resolved.candidates) {
+                            if (isSplitTrackUrl(u)) {
+                                roundHadSplit = true;
+                                continue;
+                            }
+                            if (isSuspectedWatermarkUrl(u, entry.platform)) {
+                                roundHadWatermark = true;
+                                continue;
+                            }
+                            cleanCandidates.push({ index, url: u });
+                        }
+
+                        if (roundHadWatermark) sawSuspectedWatermark = true;
+                        if (roundHadSplit && cleanCandidates.length === 0) sawSplitTrackOnly = true;
+
+                        for (const cand of cleanCandidates) {
+                            let needBrowserFetch = false;
+
+                            // Do NOT re-hammer the exact same expired/denied direct URL across rounds!
+                            if (!failedDirectUrls.has(cand.url)) {
+                                const directRes = await this.tryDownloadAndCommit({
+                                    taskId,
+                                    task,
+                                    idx: item.idx,
+                                    row: rowForArchive,
+                                    route: 'refresh',
+                                    downloadToPart: async partPath => {
+                                        const r = await downloadDirectToPart(cand.url, entry.platform, partPath, {
+                                            fetchFn: this.options.fetchFn,
+                                            backoffBaseMs: this.options.backoffBaseMs,
+                                            minFreeBytes: this.options.minFreeBytes,
+                                            signal,
+                                        });
+                                        if (!r.ok) {
+                                            if (r.kind === 'auth_required') {
+                                                needBrowserFetch = true;
+                                                failedDirectUrls.add(cand.url);
+                                            } else if (r.kind === 'expired' || r.kind === 'invalid_media' || r.kind === 'out_of_scope') {
+                                                failedDirectUrls.add(cand.url);
+                                            }
+                                            if (r.kind === 'rate_limit') {
+                                                return { ok: false, kind: 'rate_limit', retryAfter: r.retryAfter, message: r.message };
+                                            }
+                                            if (r.kind === 'insufficient_space') {
+                                                return { ok: false, kind: 'insufficient_space', message: r.message };
+                                            }
+                                            return { ok: false, kind: 'retry_refresh', message: r.message };
+                                        }
+                                        return { ok: true, bytes: r.bytes };
+                                    },
+                                    archive,
+                                    config,
+                                    batchByKey,
+                                    batchBySha,
+                                    historyBySha,
+                                });
+
+                                if (directRes.kind === 'committed' || directRes.kind === 'unverified' || directRes.kind === 'rate_limit' || directRes.kind === 'insufficient_space') {
+                                    return directRes;
+                                }
+                            }
+
+                            if (needBrowserFetch && resolved.tabId >= 0 && !failedBrowserUrls.has(cand.url)) {
+                                failedBrowserUrls.add(cand.url);
+                                const browserRes = await this.tryDownloadAndCommit({
+                                    taskId,
+                                    task,
+                                    idx: item.idx,
+                                    row: rowForArchive,
+                                    route: 'browser',
+                                    downloadToPart: async partPath => {
+                                        const bytes = await fetchIndexToPart(cand.index, partPath);
+                                        return { ok: true, bytes };
+                                    },
+                                    archive,
+                                    config,
+                                    batchByKey,
+                                    batchBySha,
+                                    historyBySha,
+                                });
+                                if (browserRes.kind === 'committed' || browserRes.kind === 'unverified' || browserRes.kind === 'insufficient_space') {
+                                    return browserRes;
+                                }
+                            }
+                        }
+
+                        return { kind: 'round_failed' as const };
+                    },
+                );
+
+                if (outcome.kind === 'committed') {
+                    this.resetPlatformDenials(taskId, entry.platform);
+                    return;
+                }
+                if (outcome.kind === 'unverified') {
+                    return;
+                }
+                if (outcome.kind === 'permanent') {
+                    this.options.store.updateItem(taskId, item.idx, {
+                        status: 'failed',
+                        reason: outcome.reason,
+                        stage: 'resolve',
+                        advice: defaultAdviceForReason(outcome.reason),
+                    });
+                    return;
+                }
+                if (outcome.kind === 'rate_limit') {
+                    this.options.store.updateItem(taskId, item.idx, { rounds: Math.max(0, rounds - 1) });
+                    this.handlePlatformRateLimit(taskId, item.idx, entry.platform, outcome.retryAfter);
+                    return;
+                }
+                if (outcome.kind === 'insufficient_space') {
+                    this.options.store.updateItem(taskId, item.idx, { rounds: Math.max(0, rounds - 1) });
+                    this.pausePlatform(taskId, entry.platform, 'restricted', '磁盘可用空间不足，清理后调用 resume_task');
+                    this.options.store.updateItem(taskId, item.idx, {
+                        status: 'waiting',
+                        reason: 'restricted',
+                        stage: 'download',
+                        advice: '磁盘可用空间不足，清理后调用 resume_task',
+                    }, true);
+                    this.notifyRevision(taskId);
+                    return;
+                }
+            } catch (err: unknown) {
+                if (err instanceof BridgeError && err.code === 'insufficient_space') {
+                    this.options.store.updateItem(taskId, item.idx, { rounds: Math.max(0, rounds - 1) });
+                    this.pausePlatform(taskId, entry.platform, 'restricted', '磁盘可用空间不足，清理后调用 resume_task');
+                    this.options.store.updateItem(taskId, item.idx, {
+                        status: 'waiting',
+                        reason: 'restricted',
+                        stage: 'download',
+                        advice: '磁盘可用空间不足，清理后调用 resume_task',
+                    }, true);
+                    this.notifyRevision(taskId);
+                    return;
+                }
+                if (err instanceof ChromeRequestError) {
+                    const reason = err.reason;
+                    if (reason === 'offline') {
+                        this.options.store.updateItem(taskId, item.idx, {
+                            status: 'waiting',
+                            reason: 'offline',
+                            stage: 'resolve',
+                            advice: defaultAdviceForReason('offline'),
+                            rounds: Math.max(0, rounds - 1),
+                        }, true);
+                        this.notifyRevision(taskId);
+                        return;
+                    }
+                    if (PLATFORM_PAUSE_REASONS.has(reason)) {
+                        this.options.store.updateItem(taskId, item.idx, {
+                            status: 'waiting',
+                            reason,
+                            stage: 'resolve',
+                            advice: defaultAdviceForReason(reason),
+                            rounds: Math.max(0, rounds - 1),
+                        });
+                        this.pausePlatform(taskId, entry.platform, reason, defaultAdviceForReason(reason));
+                        return;
+                    }
+                    if (reason === 'rate_limit') {
+                        this.options.store.updateItem(taskId, item.idx, { rounds: Math.max(0, rounds - 1) });
+                        this.handlePlatformRateLimit(taskId, item.idx, entry.platform, err.retryAfter);
+                        return;
+                    }
+                    if (reason === 'tab_taken') {
+                        this.options.store.updateItem(taskId, item.idx, {
+                            status: 'waiting',
+                            reason: 'tab_taken',
+                            stage: 'resolve',
+                            advice: defaultAdviceForReason('tab_taken'),
+                            rounds: Math.max(0, rounds - 1),
+                        }, true);
+                        this.notifyRevision(taskId);
+                        return;
+                    }
+                    if (reason === 'watermark_choice') {
+                        this.options.store.updateItem(taskId, item.idx, {
+                            status: 'waiting',
+                            reason: 'watermark_choice',
+                            stage: 'resolve',
+                            advice: defaultAdviceForReason('watermark_choice'),
+                        });
+                        return;
+                    }
+                    if (PERMANENT_FAILURES.has(reason)) {
+                        this.options.store.updateItem(taskId, item.idx, {
+                            status: 'failed',
+                            reason,
+                            stage: 'resolve',
+                            advice: defaultAdviceForReason(reason),
+                        });
+                        return;
+                    }
+                } else {
+                    if (rounds >= maxRounds) break;
+                }
+            }
+        }
+
+        if (sawSuspectedWatermark) {
+            this.options.store.updateItem(taskId, item.idx, {
+                status: 'waiting',
+                reason: 'watermark_choice',
+                stage: 'resolve',
+                advice: defaultAdviceForReason('watermark_choice'),
+            });
+            return;
+        }
+        if (sawSplitTrackOnly) {
+            this.options.store.updateItem(taskId, item.idx, {
+                status: 'failed',
+                reason: 'unsupported',
+                stage: 'resolve',
+                advice: defaultAdviceForReason('unsupported'),
+            });
+            return;
+        }
+
+        this.options.store.updateItem(taskId, item.idx, {
+            status: 'failed',
+            reason: 'blocked_download',
+            stage: 'download',
+            advice: defaultAdviceForReason('blocked_download'),
+        });
+        this.recordPlatformDenial(taskId, entry.platform, entry.key);
+    }
+
+    private async tryDownloadAndCommit(params: {
+        taskId: string;
+        task: TaskRecord;
+        idx: number;
+        row: Row;
+        route: 'direct' | 'refresh' | 'browser';
+        downloadToPart: (partPath: string) => Promise<
+            | { ok: true; bytes: number }
+            | { ok: false; kind: 'rate_limit' | 'insufficient_space' | 'retry_refresh'; retryAfter?: number; message: string }
+        >;
+        archive: Archive;
+        config: Config;
+        batchByKey: Map<string, Entry>;
+        batchBySha: Map<string, Entry>;
+        historyBySha: Map<string, Entry>;
+    }): Promise<
+        | { kind: 'committed' }
+        | { kind: 'unverified' }
+        | { kind: 'rate_limit'; retryAfter?: number }
+        | { kind: 'insufficient_space' }
+        | { kind: 'retry' }
+    > {
+        const { taskId, task, idx, row, route, downloadToPart, archive, config, batchByKey, batchBySha, historyBySha } = params;
+        const platformDir = await archive.directory(task.outputDir, row.platform);
+        const partName = `.jiancai-${taskId}-${idx}-${crypto.randomBytes(6).toString('hex')}.part`;
+        const partPath = path.join(platformDir, partName);
+
+        const dl = await downloadToPart(partPath);
+        if (!dl.ok) {
+            await fsp.unlink(partPath).catch(() => {});
+            if (dl.kind === 'rate_limit') return { kind: 'rate_limit', retryAfter: dl.retryAfter };
+            if (dl.kind === 'insufficient_space') return { kind: 'insufficient_space' };
+            return { kind: 'retry' };
+        }
+
+        let media: Media;
+        try {
+            media = await archive.verify(partPath, row, config);
+        } catch (err: unknown) {
+            await fsp.unlink(partPath).catch(() => {});
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg === 'unverified' || (err as { code?: string })?.code === 'unverified') {
+                this.options.store.updateItem(taskId, idx, {
+                    status: 'unverified',
+                    reason: 'unverified',
+                    stage: 'verify',
+                    advice: defaultAdviceForReason('unverified'),
+                });
+                return { kind: 'unverified' };
+            }
+            return { kind: 'retry' };
+        }
+
+        // Same-SHA256 file sharing: prefer in-batch verified file, or re-verified historical file.
+        const batchShaEntry = batchBySha.get(media.sha256);
+        if (batchShaEntry && batchShaEntry.relativePath && await archive.reusable(task.outputDir, batchShaEntry)) {
+            await fsp.unlink(partPath).catch(() => {});
+            await this.markReused(taskId, idx, batchShaEntry, task.outputDir, archive);
+            if (isReusableWorkKey(row)) batchByKey.set(row.key, batchShaEntry);
+            return { kind: 'committed' };
+        }
+        const histShaEntry = historyBySha.get(media.sha256);
+        if (histShaEntry && await this.verifyHistoricalCandidate(task.outputDir, histShaEntry, row, archive, config)) {
+            await fsp.unlink(partPath).catch(() => {});
+            await this.markReused(taskId, idx, histShaEntry, task.outputDir, archive);
+            if (isReusableWorkKey(row)) batchByKey.set(row.key, histShaEntry);
+            batchBySha.set(media.sha256, histShaEntry);
+            return { kind: 'committed' };
+        }
+
+        // Pre-commit crash-window journal: persist verified media digest BEFORE committing file to final path!
+        this.options.store.recordPendingCommit(taskId, idx, partPath, media, route);
+
+        let relativePath: string;
+        try {
+            relativePath = await archive.commit(task.outputDir, partPath, row, media);
+        } catch {
+            this.options.store.clearPendingCommit(taskId, idx);
+            await fsp.unlink(partPath).catch(() => {});
+            return { kind: 'retry' };
+        }
+
+        if (this.options.onAfterCommit) {
+            await this.options.onAfterCommit(taskId, idx, relativePath);
+        }
+
+        this.options.store.updateItem(taskId, idx, {
+            status: 'downloaded',
+            relativePath,
+            media,
+            route,
+            reason: null,
+            stage: null,
+            advice: null,
+            clearPendingCommit: true,
+        });
+
+        const updated = this.options.store.getItem(taskId, idx);
+        if (updated) {
+            if (isReusableWorkKey(row)) batchByKey.set(row.key, updated.entry);
+            batchBySha.set(media.sha256, updated.entry);
+            await archive.append(task.outputDir, updated.entry);
+        }
+
+        return { kind: 'committed' };
+    }
+
+    private async markReused(
+        taskId: string,
+        idx: number,
+        sourceEntry: Entry,
+        outputDir: string,
+        archive: Archive,
+    ): Promise<void> {
+        this.options.store.updateItem(taskId, idx, {
+            status: 'reused',
+            relativePath: sourceEntry.relativePath ?? null,
+            media: sourceEntry.media ?? null,
+            route: 'reuse',
+            reason: null,
+            stage: null,
+            advice: null,
+        });
+        const updated = this.options.store.getItem(taskId, idx);
+        if (updated) {
+            await archive.append(outputDir, updated.entry);
+        }
+    }
+
+    private pausePlatform(taskId: string, platform: Platform, reason: string, advice: string, resumeAfterMs?: number): void {
+        const task = this.options.store.getTask(taskId);
+        if (!task) return;
+        const states: PlatformStates = {
+            ...task.platformStates,
+            [platform]: {
+                ...(task.platformStates[platform] ?? {}),
+                state: 'paused',
+                reason,
+                advice,
+                ...(resumeAfterMs !== undefined ? { resumeAfterMs } : {}),
+            },
+        };
+        this.options.store.updatePlatformStates(taskId, states, true);
+        this.notifyRevision(taskId);
+    }
+
+    private handlePlatformRateLimit(taskId: string, idx: number, platform: Platform, retryAfterSec?: number): void {
+        // Never truncate valid Retry-After!
+        const waitSec = retryAfterSec !== undefined && Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? retryAfterSec
+            : 30;
+        const resumeAfterMs = Date.now() + waitSec * 1000;
+        this.options.store.updateItem(taskId, idx, {
+            status: 'waiting',
+            reason: 'rate_limit',
+            stage: 'download',
+            advice: `触发限流，等待 ${waitSec} 秒后自动恢复`,
+        });
+        this.pausePlatform(taskId, platform, 'rate_limit', `触发限流，等待 ${waitSec} 秒`, resumeAfterMs);
+        this.scheduleRateLimitWake(taskId, platform, resumeAfterMs);
+    }
+
+    private resetPlatformDenials(taskId: string, platform: Platform): void {
+        const task = this.options.store.getTask(taskId);
+        if (!task) return;
+        const ps = task.platformStates[platform];
+        if (!ps || !ps.consecutiveDenials) return;
+        const states: PlatformStates = {
+            ...task.platformStates,
+            [platform]: { ...ps, consecutiveDenials: 0, lastDeniedKey: undefined },
+        };
+        this.options.store.updatePlatformStates(taskId, states, false);
+    }
+
+    private recordPlatformDenial(taskId: string, platform: Platform, workKey: string): void {
+        const task = this.options.store.getTask(taskId);
+        if (!task) return;
+        const ps = task.platformStates[platform] ?? { state: 'running', consecutiveDenials: 0 };
+        const nextCount = ps.lastDeniedKey === workKey
+            ? (ps.consecutiveDenials ?? 1)
+            : (ps.consecutiveDenials ?? 0) + 1;
+        const threshold = this.options.consecutiveDenialPauseThreshold ?? DEFAULT_DENIAL_THRESHOLD;
+
+        if (nextCount >= threshold) {
+            this.pausePlatform(
+                taskId,
+                platform,
+                'blocked_download',
+                `连续 ${nextCount} 个不同作品补链被拒，已暂停 ${platform}，请检查登录/风控后调用 resume_task`,
+            );
+        } else {
+            const states: PlatformStates = {
+                ...task.platformStates,
+                [platform]: { ...ps, consecutiveDenials: nextCount, lastDeniedKey: workKey },
+            };
+            this.options.store.updatePlatformStates(taskId, states, false);
+        }
+    }
+
+    private async finalizeTask(taskId: string, archive: Archive): Promise<void> {
+        const task = this.options.store.getTask(taskId);
+        if (!task) return;
+        let items = this.options.store.getItems(taskId);
+
+        let reportFailedMsg: string | null = null;
+        try {
+            let reports = await archive.reports(task.outputDir, items.map(i => i.entry));
+            if (Array.isArray(reports.invalid) && reports.invalid.length > 0) {
+                for (const badIdx of reports.invalid) {
+                    if (Number.isInteger(badIdx) && badIdx >= 0 && badIdx < items.length) {
+                        this.options.store.updateItem(taskId, badIdx, {
+                            status: 'failed',
+                            reason: 'integrity_mismatch',
+                            stage: 'verify',
+                            advice: defaultAdviceForReason('integrity_mismatch'),
+                            relativePath: null,
+                            media: null,
+                        });
+                    }
+                }
+                items = this.options.store.getItems(taskId);
+                reports = await archive.reports(task.outputDir, items.map(i => i.entry));
+                if (Array.isArray(reports.invalid) && reports.invalid.length > 0) {
+                    reportFailedMsg = `report_readback_invalid: ${reports.invalid.length} rows still failed readback verification`;
+                }
+            }
+            this.options.store.saveTaskReports(taskId, {
+                index: reports.index,
+                failures: reports.failures,
+                fallback: reports.fallback,
+            });
+            if (reportFailedMsg) {
+                this.options.store.saveReportError(taskId, reportFailedMsg);
+            }
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            reportFailedMsg = `report_generation_failed: ${redactSecrets(msg)}`;
+            this.options.store.saveReportError(taskId, reportFailedMsg);
+        }
+
+        const refreshedTask = this.options.store.getTask(taskId)!;
+        const counts = this.options.store.computeCounts(items);
+        const platformStates: PlatformStates = { ...refreshedTask.platformStates };
+        let hasPausedPlatform = false;
+
+        for (const p of ['xhs', 'dy'] as Platform[]) {
+            const pItems = items.filter(i => i.entry.platform === p);
+            if (!pItems.length) continue;
+            const ps = platformStates[p];
+            if (ps?.state === 'paused') {
+                const pHasRemaining = pItems.some(i => i.entry.status === 'pending' || i.entry.status === 'waiting');
+                if (pHasRemaining) {
+                    hasPausedPlatform = true;
+                } else {
+                    platformStates[p] = { ...ps, state: 'done' };
+                }
+            } else {
+                platformStates[p] = { ...(ps ?? { state: 'done' }), state: 'done' };
+            }
+        }
+
+        const hasActionableWaiting = items.some(
+            i => i.entry.status === 'waiting' && i.entry.reason !== 'watermark_choice',
+        );
+
+        let finalState: TaskState;
+        if (hasPausedPlatform || hasActionableWaiting) {
+            finalState = 'paused';
+        } else if (reportFailedMsg) {
+            // NEVER silently mark completed when report generation or readback failed!
+            finalState = counts.downloaded + counts.reused + counts.skipped > 0 ? 'partial' : 'failed';
+        } else if (counts.unfinished === 0) {
+            finalState = 'completed';
+        } else if (counts.downloaded + counts.reused + counts.skipped > 0) {
+            finalState = 'partial';
+        } else {
+            finalState = 'failed';
+        }
+
+        if (finalState !== 'paused') {
+            for (const item of items) {
+                this.failedDirectUrlsByItem.delete(taskId + ':' + item.idx);
+                this.failedBrowserUrlsByItem.delete(taskId + ':' + item.idx);
+            }
+            if (task.kind === 'archive_excel' || finalState === 'completed') this.transientSources.delete(taskId);
+        }
+        this.verifiedHistoryCache.clear();
+        this.options.store.updateTaskState(taskId, finalState, { bumpRevision: true, platformStates });
+        this.notifyRevision(taskId);
+    }
+}

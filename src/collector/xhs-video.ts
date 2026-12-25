@@ -12,6 +12,10 @@ function videoUrl(value: unknown): string | undefined {
 }
 
 export function xhsVideoTrack(video: any): XhsTrack | undefined {
+    return xhsVideoTracks(video)[0];
+}
+
+export function xhsVideoTracks(video: any): XhsTrack[] {
     const streams = [video?.media?.stream];
     const extra = video?.mediaV2 ?? video?.media_v2;
     if (extra) {
@@ -42,7 +46,7 @@ export function xhsVideoTrack(video: any): XhsTrack | undefined {
             }
         }
     }
-    return tracks.sort((a, b) => Number(a.branded) - Number(b.branded) || (b.size || 0) - (a.size || 0))[0];
+    return tracks.sort((a, b) => Number(a.branded) - Number(b.branded) || (b.size || 0) - (a.size || 0));
 }
 
 export function pageVideo(html: string, id: string): XhsTrack | undefined {
