@@ -1,0 +1,63 @@
+// Public inputs, in-process archive boundary and loopback wire protocol. Times in seconds unless suffixed Ms.
+export type Platform = 'xhs' | 'dy';
+export type ToolArgs = {
+    jiancai_status: {};
+    download_video: {url?: string; sourceRef?: string; expectedId?: string; output?: string};
+    archive_excel: {input: string; sheets?: string[]; rows?: number[]; output?: string; dryRun?: boolean};
+    get_task: {taskId: string; sinceRevision?: number; waitMs?: number};
+    resume_task: {taskId: string; filter?: 'unfinished' | 'unverified' | 'failed'};
+    retry_failed: {taskId: string};
+    get_report: {taskId: string; offset?: number; limit?: number};
+};
+export type Method = keyof ToolArgs | 'stop' | 'pair' | 'unpair';
+export type Config = {
+    inputs: string[]; outputs: Record<string,string>; sources?: Record<string,string>;
+    ffmpeg?: string; ffprobe?: string; port?: number;
+};
+export type Row = {
+    platform: Platform; sheet: string; row: number; id?: string; key: string;
+    title: string; author: string; page?: string; direct?: string;
+    duration?: number; hasAudio?: boolean; error?: string;
+};
+export type Media = {
+    bytes: number; sha256: string; duration: number; width: number; height: number;
+    videoCodec: string; audioCodec?: string; ext: string;
+};
+export type Entry = Omit<Row,'page'|'direct'> & {
+    status: 'pending'|'downloaded'|'reused'|'skipped'|'failed'|'unverified'|'waiting';
+    reason?: string; stage?: string; advice?: string; relativePath?: string; media?: Media;
+    route?: 'direct'|'refresh'|'browser'|'reuse'; rounds?: number;
+};
+export type Reports = {index: string; failures: string; fallback: boolean; invalid: number[]};
+export interface Archive {
+    readRows(input: string, selection?: {sheets?: string[];rows?: number[]}): Promise<Row[]>;
+    parseSource(text: string, expectedId?: string): Row;
+    tools(config: Config): Promise<{ffmpeg: boolean; ffprobe: boolean}>;
+    verify(part: string, row: Row, config: Config): Promise<Media>;
+    directory(root: string, platform: Platform): Promise<string>;
+    commit(root: string, part: string, row: Row, media: Media): Promise<string>;
+    reusable(root: string, entry: Entry): Promise<boolean>;
+    history(root: string): Promise<Entry[]>;
+    append(root: string, entry: Entry): Promise<void>;
+    reports(root: string, entries: Entry[]): Promise<Reports>;
+}
+export const PORT = 41736;
+export type Binding = {requestId: string; taskId: string; platform: Platform; expectedId: string; generation: number};
+export type Resolve = Binding & {type:'resolve'; page:string};
+export type Bound = Binding & {tabId:number};
+export type Failure = 'id_conflict'|'need_source'|'login'|'verification'|'restricted'|'deleted'|'private'|
+    'watermark_choice'|'unsupported'|'no_video'|'tab_taken'|'offline'|'rate_limit'|'blocked_download';
+export type FromService =
+    | {type:'challenge'; nonce:string; proof:string}
+    | {type:'ready'|'pong'}
+    | Resolve
+    | (Bound & {type:'fetch'; index:number})
+    | (Binding & {type:'release'});
+export type FromChrome =
+    | {type:'hello'; nonce:string; version:string}
+    | {type:'auth'; proof:string}
+    | {type:'ping'}
+    | (Bound & {type:'sources'; id:string; urls:string[]; title:string; author:string; duration?:number})
+    | (Bound & {type:'error'; reason:Failure; retryAfter?:number})
+    | (Bound & {type:'begin'; bytes?:number})
+    | (Bound & {type:'end'; bytes:number});

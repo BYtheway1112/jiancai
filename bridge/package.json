@@ -1,0 +1,8 @@
+{
+  "name":"jiancai-bridge","version":"0.4.0","private":true,"license":"GPL-3.0-only",
+  "type":"module","engines":{"node":">=22.14.0"},
+  "bin":{"jiancai":"dist/cli/index.js"},
+  "scripts":{"build":"tsc -p tsconfig.json","test":"tsx --test */*.test.ts","start":"node dist/cli/index.js start","mcp":"node dist/cli/index.js mcp"},
+  "dependencies":{"@modelcontextprotocol/sdk":"1.32.3","ws":"8.23.4","xlsx":"https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz","zod":"4.6.7"},
+  "devDependencies":{"@types/node":"22.20.8","@types/ws":"8.18.2","typescript":"5.9.3","tsx":"4.23.16"}
+}

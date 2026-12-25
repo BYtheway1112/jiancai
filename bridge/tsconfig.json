@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target":"ES2022", "module":"NodeNext", "strict":true, "skipLibCheck":true,
+    "rootDir":".", "outDir":"dist", "types":["node"], "noEmitOnError":true
+  },
+  "include":["contracts/**/*.ts","archive/**/*.ts","jobs/**/*.ts","service/**/*.ts","cli/**/*.ts"],
+  "exclude":["**/*.test.ts"]
+}

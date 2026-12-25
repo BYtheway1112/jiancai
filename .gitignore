@@ -30,3 +30,6 @@ build.sh
 *.njsproj
 *.sln
 *.sw?
+
+bridge/dist/
+.agy-staff/
