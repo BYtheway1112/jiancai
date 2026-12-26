@@ -45,6 +45,21 @@ import {
 import { ChromeBridgeServer } from './ws.js';
 import { sanitizedPageUrl } from '../archive/url.js';
 import { ensureSafeRoot } from '../archive/index.js';
+import {
+    ensureAuthorizedDirectory,
+    inspectCommentLinks,
+    loadRules,
+    manifestId,
+    parseRuleTemplate,
+    renderArchiveRule,
+    renderObsidianMarkdown,
+    resolveCollisionPath,
+    safeStem,
+    saveRules,
+    sanitizeSegment,
+    validateRuleName,
+    type ArchiveRule,
+} from '../advanced.js';
 
 const PERMANENT_FAILURES = new Set<string>([
     'deleted',
@@ -294,6 +309,29 @@ async function writeCommentFiles(commentDir: string, stem: string, payload: Comm
     await fsp.writeFile(csvPath, commentCsv(payload), {mode: 0o600});
     await fsp.writeFile(mdPath, commentMarkdown(payload), {mode: 0o600});
     return {json: jsonPath, csv: csvPath, markdown: mdPath};
+}
+
+async function writeMetadataSnapshot(commentDir: string, stem: string, payload: CommentArchivePayload, files: {json: string; csv: string; markdown: string}): Promise<string> {
+    const metadataPath = path.join(commentDir, `${stem}-元数据.json`);
+    const metadata = {
+        platform: payload.platform,
+        workId: payload.workId,
+        page: payload.page,
+        title: payload.title,
+        author: payload.author,
+        extractedAt: payload.extractedAt,
+        commentCount: payload.comments.length,
+        rootCommentCount: payload.comments.filter(comment => !comment.parentId).length,
+        replyCount: payload.comments.filter(comment => Boolean(comment.parentId)).length,
+        truncated: payload.truncated,
+        partial: payload.partial ?? false,
+        partialReason: payload.partialReason,
+        pages: payload.pages,
+        hasMore: payload.hasMore,
+        sourceFiles: files,
+    };
+    await fsp.writeFile(metadataPath, JSON.stringify(metadata, null, 2) + '\n', {mode: 0o600});
+    return metadataPath;
 }
 
 async function resolveCommentInputPath(input: string, config: Config): Promise<string> {
@@ -746,6 +784,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                 ...(owner ? {owner} : {}),
             };
             const files = await writeCommentFiles(commentDir, stem, payload);
+            const metadataFile = await writeMetadataSnapshot(commentDir, stem, payload, files);
             return {
                 platform: row.platform,
                 workId: row.id,
@@ -765,6 +804,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                 outputAlias: alias,
                 outputDir: commentDir,
                 files,
+                metadataFile,
             };
         };
 
@@ -1526,6 +1566,124 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                             lastDisconnectReason: wsDiag.lastDisconnectReason,
                         },
                     };
+                }
+
+                case 'task_console': {
+                    const limit = typeof args.limit === 'number' ? args.limit : 20;
+                    const state = typeof args.state === 'string' ? args.state as TaskState : undefined;
+                    const agentId = typeof args.agentId === 'string' ? args.agentId : undefined;
+                    const query = typeof args.query === 'string' ? args.query.trim().toLocaleLowerCase() : '';
+                    const listed = store!.listTasks({limit: 100, state, agentId});
+                    const tasks = listed.tasks.filter(task => !query || [task.taskId, task.kind, task.state, task.outputAlias, task.agentId, task.owner, task.pauseReason, task.stateReason]
+                        .filter(Boolean).some(value => String(value).toLocaleLowerCase().includes(query))).slice(0, limit);
+                    const queue = scheduler.getQueueSnapshot();
+                    return {
+                        tasks,
+                        total: tasks.length,
+                        filters: { ...(query ? {query} : {}), ...(state ? {state} : {}), ...(agentId ? {agentId} : {}) },
+                        queue: {activeTaskId: queue.activeTaskId, queuedTaskIds: queue.queuedTaskIds},
+                        actions: ['get_task', 'resume_task', 'retry_failed', 'get_report', 'cancel_task'],
+                    };
+                }
+
+                case 'inspect_comment_links': {
+                    const config = await getConfig();
+                    const inputPath = await resolveCommentInputPath(String(args.input), config);
+                    let source: any;
+                    try { source = JSON.parse(await fsp.readFile(inputPath, 'utf8')); }
+                    catch { throw new BridgeError('invalid_input', 'Comment input is not valid JSON'); }
+                    if (!source || typeof source !== 'object' || !Array.isArray(source.comments)) {
+                        throw new BridgeError('invalid_input', 'Comment input JSON has an invalid archive shape');
+                    }
+                    const inspected = inspectCommentLinks(source.comments as CommentRecord[]);
+                    const {alias, dir} = await resolveOutputDir(typeof args.output === 'string' ? args.output : undefined, config, {create: true});
+                    const commentDir = await ensureSafeRoot(path.join(await ensureSafeRoot(dir), '评论区'));
+                    const base = `${path.basename(inputPath, '.json')}-链接`;
+                    const jsonPath = path.join(commentDir, `${base}.json`);
+                    const csvPath = path.join(commentDir, `${base}.csv`);
+                    const mdPath = path.join(commentDir, `${base}.md`);
+                    const payload = {platform: source.platform, workId: source.workId, title: source.title, author: source.author, sourceFile: inputPath, inspectedAt: new Date().toISOString(), ...inspected};
+                    await fsp.writeFile(jsonPath, JSON.stringify(payload, null, 2) + '\n', {mode: 0o600});
+                    const csvRows = [['评论ID', '类型', '链接'], ...inspected.links.map(link => [link.commentId, link.kind, link.value])];
+                    const csvCellSafe = (value: unknown) => { const s = String(value ?? ''); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+                    await fsp.writeFile(csvPath, csvRows.map(row => row.map(csvCellSafe).join(',')).join('\n') + '\n', {mode: 0o600});
+                    const md = ['# 评论区链接识别', '', `- 平台：${source.platform || ''}`, `- 作品 ID：${source.workId || ''}`, `- 评论中含链接：${inspected.commentsWithLinks}`, '', ...(inspected.links.length ? inspected.links.map(link => `- ${link.kind} · [${link.value}](${link.value}) · 评论 ${link.commentId}`) : ['未识别到链接']), '', ...(inspected.hashtags.length ? [`- 话题：${inspected.hashtags.join('、')}`] : [])].join('\n') + '\n';
+                    await fsp.writeFile(mdPath, md, {mode: 0o600});
+                    return {outputAlias: alias, outputDir: commentDir, ...payload, files: {json: jsonPath, csv: csvPath, markdown: mdPath}};
+                }
+
+                case 'save_archive_rule': {
+                    const name = validateRuleName(String(args.name));
+                    const template = String(args.template).trim();
+                    parseRuleTemplate(template);
+                    const collision = args.collision === 'skip' || args.collision === 'overwrite' ? args.collision : 'suffix';
+                    const file = path.join(home, 'archive-rules.json');
+                    const rules = await loadRules(file);
+                    const now = new Date().toISOString();
+                    const previous = rules.find(rule => rule.name === name);
+                    const rule: ArchiveRule = {name, template, collision, ...(typeof args.description === 'string' && args.description ? {description: sanitizeSegment(args.description)} : {}), createdAt: previous?.createdAt || now, updatedAt: now};
+                    const next = [...rules.filter(item => item.name !== name), rule].sort((a, b) => a.name.localeCompare(b.name));
+                    await saveRules(file, next);
+                    return {rule, file};
+                }
+
+                case 'list_archive_rules': {
+                    return {rules: await loadRules(path.join(home, 'archive-rules.json'))};
+                }
+
+                case 'preview_archive_rule': {
+                    const requested = typeof args.rule === 'string' ? args.rule : undefined;
+                    const file = path.join(home, 'archive-rules.json');
+                    const rules = await loadRules(file);
+                    const rule = requested ? rules.find(item => item.name === requested) : undefined;
+                    if (requested && !rule) throw new BridgeError('rule_not_found', `归档规则不存在: ${requested}`);
+                    const template = rule?.template || String(args.template || '');
+                    parseRuleTemplate(template);
+                    const values = {platform: args.platform === 'dy' ? '抖音' : args.platform === 'xhs' ? '小红书' : '平台', author: args.author || '作者', title: args.title || '作品标题', workId: args.workId || '作品ID', date: args.date || new Date().toISOString().slice(0, 10), kind: args.kind || '视频', tag: args.tag || '未分类'};
+                    return {template, ...(rule ? {rule: rule.name, collision: rule.collision} : {}), values, rendered: renderArchiveRule(template, values)};
+                }
+
+                case 'export_obsidian': {
+                    const config = await getConfig();
+                    const inputPath = await resolveCommentInputPath(String(args.input), config);
+                    let payload: any;
+                    try { payload = JSON.parse(await fsp.readFile(inputPath, 'utf8')); }
+                    catch { throw new BridgeError('invalid_input', 'Obsidian 输入 JSON 无法读取'); }
+                    const {alias, dir} = await resolveOutputDir(String(args.output), config, {create: true});
+                    const ruleName = typeof args.rule === 'string' ? args.rule : undefined;
+                    const rules = await loadRules(path.join(home, 'archive-rules.json'));
+                    const selectedRule = ruleName ? rules.find(rule => rule.name === ruleName) : undefined;
+                    if (ruleName && !selectedRule) throw new BridgeError('rule_not_found', `归档规则不存在: ${ruleName}`);
+                    const values = {platform: payload.platform === 'dy' ? '抖音' : payload.platform === 'xhs' ? '小红书' : payload.platform, author: payload.author, title: payload.title, workId: payload.workId, date: String(payload.extractedAt || new Date().toISOString()).slice(0, 10), kind: payload.kind || '作品', tag: args.tag || payload.tag || '未分类'};
+                    const relativeDir = selectedRule ? renderArchiveRule(selectedRule.template, values) : '';
+                    const targetDir = await ensureSafeRoot(path.join(await ensureSafeRoot(dir), relativeDir));
+                    const links = Array.isArray(payload.comments) ? inspectCommentLinks(payload.comments as CommentRecord[]) : undefined;
+                    const markdown = renderObsidianMarkdown(payload, links, {tag: typeof args.tag === 'string' ? args.tag : undefined, includeComments: args.includeComments !== false});
+                    const stem = safeStem(payload.title || payload.workId || path.basename(inputPath, '.json'));
+                    const outputCandidate = path.join(targetDir, `${stem}.md`);
+                    const outputPath = await resolveCollisionPath(outputCandidate, selectedRule?.collision || 'suffix');
+                    if (!outputPath) {
+                        return {outputAlias: alias, outputDir: targetDir, input: inputPath, skipped: true, reason: 'collision', comments: Array.isArray(payload.comments) ? payload.comments.length : 0};
+                    }
+                    await fsp.writeFile(outputPath, markdown, {mode: 0o600});
+                    return {outputAlias: alias, outputDir: targetDir, input: inputPath, output: outputPath, bytes: Buffer.byteLength(markdown), comments: Array.isArray(payload.comments) ? payload.comments.length : 0};
+                }
+
+                case 'create_archive_manifest': {
+                    const config = await getConfig();
+                    const {alias, dir} = await resolveOutputDir(typeof args.output === 'string' ? args.output : undefined, config, {create: true});
+                    const safeDir = await ensureSafeRoot(path.join(await ensureSafeRoot(dir), '归档清单'));
+                    const id = manifestId();
+                    const cleanUrls = (args.urls as string[]).map(raw => {
+                        try { const u = new URL(raw); u.search = ''; u.hash = ''; return u.toString(); } catch { throw new BridgeError('invalid_url', '清单包含无效 URL'); }
+                    });
+                    const entries = cleanUrls.map((url, index) => ({index: index + 1, url, platform: url.includes('douyin.com') ? 'dy' : url.includes('xiaohongshu.com') || url.includes('xhslink.com') ? 'xhs' : 'unknown', status: 'pending'}));
+                    const payload = {manifestId: id, kind: args.kind || 'mixed', title: args.title || '', author: args.author || '', createdAt: new Date().toISOString(), agentId: args.agentId, owner: args.owner, entries};
+                    const jsonPath = path.join(safeDir, `${id}.json`);
+                    const jsonlPath = path.join(safeDir, `${id}.jsonl`);
+                    await fsp.writeFile(jsonPath, JSON.stringify(payload, null, 2) + '\n', {mode: 0o600});
+                    await fsp.writeFile(jsonlPath, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n', {mode: 0o600});
+                    return {manifestId: id, outputAlias: alias, outputDir: safeDir, count: entries.length, files: {json: jsonPath, jsonl: jsonlPath}, entries};
                 }
 
                 case 'cancel_task': {

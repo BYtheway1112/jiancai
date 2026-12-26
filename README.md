@@ -9,7 +9,7 @@
 在原帖挑几张图存到同一文件夹，把素材和出处一起收进 Eagle，或把博主主页整理成选题表。<br>
 桌面版 Chrome 扩展 · 无需注册 · 支持本地下载和 Excel 导出
 
-**[下载 Chrome 稳定版 · v0.5.0](https://github.com/BYtheway1112/jiancai/releases/download/v0.5.0/jiancai-chrome-0.5.0.zip)**　·　[下载 macOS Bridge · v0.5.0](https://github.com/BYtheway1112/jiancai/releases/download/v0.5.0/jiancai-bridge-0.5.0.zip)　·　[安装与更新](#安装与更新)　·　[保存到哪里](#保存到哪里)　·　[最新版本](https://github.com/BYtheway1112/jiancai/releases/latest)
+**[下载 Chrome 稳定版 · v0.7.0](https://github.com/BYtheway1112/jiancai/releases/download/v0.7.0/jiancai-chrome-0.7.0.zip)**　·　[下载 macOS Bridge · v0.7.0](https://github.com/BYtheway1112/jiancai/releases/download/v0.7.0/jiancai-bridge-0.7.0.zip)　·　[安装与更新](#安装与更新)　·　[保存到哪里](#保存到哪里)　·　[最新版本](https://github.com/BYtheway1112/jiancai/releases/latest)
 
 </div>
 
@@ -19,7 +19,7 @@
 
 ## 本机视频归档
 
-0.5.0 提供可选的 [macOS Bridge 与 MCP 安装指南](./bridge/README.md)。日常手动采集无需安装服务。完成本机目录授权和 Ego Lite 配对后，可通过自然语言、CLI 或 MCP 提交单条视频、Excel 批次和评论区提取。评论可保存为 JSON、CSV、Markdown，并在平台要求人工验证时保留部分结果，验证完成后继续抓取回复。只读取“小红书视频”和“抖音视频”。先用 `jiancai archive --input "示例.xlsx" --dry-run` 查看预检结果。
+0.7.0 提供可选的 [macOS Bridge 与 MCP 安装指南](./bridge/README.md)。日常手动采集无需安装服务。完成本机目录授权和 Ego Lite 配对后，可通过自然语言、CLI 或 MCP 提交单条视频、Excel 批次和评论区提取。评论可保存为 JSON、CSV、Markdown，并在平台要求人工验证时保留部分结果，验证完成后继续抓取回复。只读取“小红书视频”和“抖音视频”。先用 `jiancai archive --input "示例.xlsx" --dry-run` 查看预检结果。
 
 任务由本机服务保存。可以关闭客户端，稍后用任务编号查看进度和报告。补链时浏览器可能打开后台作品页，遇到登录或验证请按提示处理。请只归档获准保存的内容。
 

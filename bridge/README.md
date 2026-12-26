@@ -1,6 +1,6 @@
-# 简采本机归档桥接（jiancai-bridge v0.5.0）
+# 简采本机归档桥接（jiancai-bridge v0.7.0）
 
-`bridge` 是简采 0.5.0 的本机归档组件，提供 **CLI 命令行**、**本机后台服务** 与 **MCP 工具接口**，用于将小红书与抖音视频和评论归档为结构化目录与报告。
+`bridge` 是简采 0.7.0 的本机归档组件，提供 **CLI 命令行**、**本机后台服务** 与 **MCP 工具接口**，用于将小红书与抖音作品、视频、评论和知识库笔记归档为结构化目录与报告。
 
 ---
 
@@ -8,7 +8,7 @@
 
 - **Node.js**：`>= 22.14.0`
 - **FFmpeg / FFprobe**：已加入系统 `PATH`，或在配置文件中显式指定可执行文件路径（缺失时成片会被标记为 `unverified`）
-- **简采浏览器扩展**：0.5.0 及以上版本（用于配对后的受控补链与页面解析）
+- **简采浏览器扩展**：0.7.0 及以上版本（用于配对后的受控补链、页面解析和评论读取）
 
 ---
 
@@ -144,9 +144,9 @@ jiancai download --output single --source-ref sample-dy --expected-id 1234567890
 
 批次保留 `manifest.jsonl`、`归档索引.xlsx`（写入失败时为 BOM CSV）和 `失败清单.csv`。任务重启后用原编号执行 `jiancai resume ID`。如果输入指纹已变化，请新建输出别名重新提交。只重试失败项用 `jiancai retry ID`。单条签名入口请通过本机配置的 `sources` 登记，避免写进终端历史或提供给模型。仅通过 URL 提交的单条任务在服务重启后可能提示 `need_source`。重新提交同一作品的有效链接，保持原输出别名和预期 ID 参数，即可沿用原任务编号继续。默认报告只含计数和路径，查看失败详情用 `jiancai report ID --offset 0 --limit 20`。等待进度更新的 `--wait` 上限为 60000 毫秒。
 
-## 6. 临时 MCP 配置
+## 6. MCP 工具与自然语言入口
 
-`bridge` 提供 14 个受控 MCP 工具：
+`bridge` 提供 21 个受控 MCP 工具。原有视频、Excel、评论和任务工具继续保留，并新增：
 - `jiancai_status`
 - `download_video`
 - `archive_excel`
@@ -161,6 +161,25 @@ jiancai download --output single --source-ref sample-dy --expected-id 1234567890
 - `list_tasks`
 - `get_queue`
 - `cancel_task`
+- `task_console`
+- `inspect_comment_links`
+- `save_archive_rule`
+- `list_archive_rules`
+- `preview_archive_rule`
+- `export_obsidian`
+- `create_archive_manifest`
+
+评论提取成功后会在同一评论目录生成 `*-元数据.json`。评论区链接识别只保存去掉查询参数的结构化链接，不自动下载评论媒体。Obsidian 输出要求使用已在 `config.json` 中授权的输出别名，服务不会扫描整个知识库。
+
+通过 MCP 可以直接使用中文自然语言完成以下动作：
+
+- “把这个抖音作品的评论区扒下来，包含回复，保存到 direct。”
+- “读取这个评论 JSON，识别其中的链接和话题，不要下载评论媒体。”
+- “用 `{platform}/{author}/{date}-{workId}` 保存默认归档规则，并预览结果。”
+- “把这个评论 JSON 导出到 Obsidian 输出目录。”
+- “把我给出的这些作品链接做成可续跑清单。”
+
+`create_archive_manifest` 只处理明确传入的 URL 列表，不会打开主页、合集或执行历史 323 条下载任务。主页、合集和小红书混合归档先由 Agent 明确给出 URL 列表，再交给现有视频归档任务执行。
 
 在支持 stdio MCP 的客户端（如 Claude Desktop、Codex 等）中添加如下临时配置（将路径替换为本机实际路径）：
 

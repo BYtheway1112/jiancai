@@ -17,6 +17,13 @@ export type ToolArgs = {
     list_tasks: {limit?: number; state?: TaskState; agentId?: string};
     get_queue: {};
     cancel_task: {taskId: string; reason?: string};
+    task_console: {limit?: number; query?: string; state?: TaskState; agentId?: string};
+    inspect_comment_links: {input: string; output?: string; agentId?: string; owner?: string};
+    save_archive_rule: {name: string; template: string; collision?: 'suffix'|'skip'|'overwrite'; description?: string};
+    list_archive_rules: {};
+    preview_archive_rule: {rule?: string; template?: string; platform?: Platform; author?: string; title?: string; workId?: string; date?: string; kind?: string; tag?: string};
+    export_obsidian: {input: string; output: string; rule?: string; tag?: string; includeComments?: boolean; agentId?: string; owner?: string};
+    create_archive_manifest: {urls: string[]; output?: string; kind?: 'creator'|'collection'|'series'|'mixed'; title?: string; author?: string; agentId?: string; owner?: string};
 };
 export type Method = keyof ToolArgs | 'stop' | 'pair' | 'unpair';
 export type Config = {

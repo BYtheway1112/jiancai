@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Config, Platform } from '../contracts/index.js';
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.7.0';
 export const SINGLE_TASKS_SUBDIR = '单条任务';
 
 export class BridgeError extends Error {

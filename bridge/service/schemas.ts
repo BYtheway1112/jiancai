@@ -137,6 +137,61 @@ export const cancelTaskArgsSchema = z.object({
     reason: safeReasonSchema.optional(),
 }).strict();
 
+export const taskConsoleArgsSchema = z.object({
+    limit: z.number().int().positive().max(100).optional(),
+    query: z.string().trim().max(256).optional(),
+    state: taskStateSchema.optional(),
+    agentId: safeActorSchema.optional(),
+}).strict();
+
+export const inspectCommentLinksArgsSchema = z.object({
+    input: nonEmptyString.max(4096),
+    output: safeAliasSchema.optional(),
+    agentId: safeActorSchema.optional(),
+    owner: safeActorSchema.optional(),
+}).strict();
+
+export const saveArchiveRuleArgsSchema = z.object({
+    name: z.string().trim().min(1).max(80),
+    template: z.string().trim().min(1).max(512),
+    collision: z.enum(['suffix', 'skip', 'overwrite']).optional(),
+    description: z.string().trim().max(512).optional(),
+}).strict();
+
+export const listArchiveRulesArgsSchema = z.object({}).strict();
+
+export const previewArchiveRuleArgsSchema = z.object({
+    rule: z.string().trim().min(1).max(80).optional(),
+    template: z.string().trim().min(1).max(512).optional(),
+    platform: z.enum(['xhs', 'dy']).optional(),
+    author: z.string().max(256).optional(),
+    title: z.string().max(512).optional(),
+    workId: z.string().max(128).optional(),
+    date: z.string().max(64).optional(),
+    kind: z.string().max(64).optional(),
+    tag: z.string().max(128).optional(),
+}).strict().refine(data => Boolean(data.rule) !== Boolean(data.template), {message: 'Provide exactly one of rule or template'});
+
+export const exportObsidianArgsSchema = z.object({
+    input: nonEmptyString.max(4096),
+    output: safeAliasSchema,
+    rule: z.string().trim().max(80).optional(),
+    tag: z.string().trim().max(128).optional(),
+    includeComments: z.boolean().optional(),
+    agentId: safeActorSchema.optional(),
+    owner: safeActorSchema.optional(),
+}).strict();
+
+export const createArchiveManifestArgsSchema = z.object({
+    urls: z.array(z.string().trim().min(1).max(4096)).min(1).max(5000),
+    output: safeAliasSchema.optional(),
+    kind: z.enum(['creator', 'collection', 'series', 'mixed']).optional(),
+    title: z.string().trim().max(512).optional(),
+    author: z.string().trim().max(256).optional(),
+    agentId: safeActorSchema.optional(),
+    owner: safeActorSchema.optional(),
+}).strict();
+
 export const emptyArgsSchema = z.object({}).strict();
 
 export const methodSchemas = {
@@ -154,6 +209,13 @@ export const methodSchemas = {
     list_tasks: listTasksArgsSchema,
     get_queue: getQueueArgsSchema,
     cancel_task: cancelTaskArgsSchema,
+    task_console: taskConsoleArgsSchema,
+    inspect_comment_links: inspectCommentLinksArgsSchema,
+    save_archive_rule: saveArchiveRuleArgsSchema,
+    list_archive_rules: listArchiveRulesArgsSchema,
+    preview_archive_rule: previewArchiveRuleArgsSchema,
+    export_obsidian: exportObsidianArgsSchema,
+    create_archive_manifest: createArchiveManifestArgsSchema,
     stop: emptyArgsSchema,
     pair: emptyArgsSchema,
     unpair: emptyArgsSchema,
@@ -176,6 +238,13 @@ export const ipcRequestSchema = z.object({
         'list_tasks',
         'get_queue',
         'cancel_task',
+        'task_console',
+        'inspect_comment_links',
+        'save_archive_rule',
+        'list_archive_rules',
+        'preview_archive_rule',
+        'export_obsidian',
+        'create_archive_manifest',
         'stop',
         'pair',
         'unpair',

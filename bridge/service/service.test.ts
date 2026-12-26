@@ -444,7 +444,7 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
         );
     });
 
-    it('exposes the 14 MCP tools, validates schemas (including comment filter, resume, and intent parsing), and closing MCP adapter does NOT kill daemon', async () => {
+    it('exposes the 21 MCP tools, validates schemas (including P1/P2 archive tools), and closing MCP adapter does NOT kill daemon', async () => {
         const mcpServer = createMcpServer((method, args) => call(method, args, { home: homeDir }));
         const client = new Client({ name: 'test-agent', version: '1.0.0' });
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -459,18 +459,25 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
         assert.deepEqual(names, [
             'archive_excel',
             'cancel_task',
+            'create_archive_manifest',
             'download_video',
+            'export_obsidian',
             'extract_comments',
             'filter_comments',
             'get_queue',
             'get_report',
             'get_task',
+            'inspect_comment_links',
             'jiancai_status',
+            'list_archive_rules',
             'list_tasks',
             'parse_archive_intent',
+            'preview_archive_rule',
             'resume_comments',
             'resume_task',
             'retry_failed',
+            'save_archive_rule',
+            'task_console',
         ]);
 
         // Valid tool calls work (including new coordination tools)
@@ -516,6 +523,12 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
         assert.equal(badActorRes.isError, true);
         const badCancelRes = await client.callTool({ name: 'cancel_task', arguments: { taskId: 'missing-task' } });
         assert.equal(badCancelRes.isError, true);
+        const saveRuleRes = await client.callTool({ name: 'save_archive_rule', arguments: { name: '默认规则', template: '{platform}/{author}/{date}-{workId}', collision: 'suffix' } });
+        assert.equal(saveRuleRes.isError, undefined);
+        const previewRuleRes = await client.callTool({ name: 'preview_archive_rule', arguments: { rule: '默认规则', platform: 'dy', author: '测试作者', workId: '123' } });
+        assert.equal(previewRuleRes.isError, undefined);
+        const consoleRes = await client.callTool({ name: 'task_console', arguments: { limit: 5 } });
+        assert.equal(consoleRes.isError, undefined);
 
         // Close MCP adapter & client; daemon must stay alive!
         await client.close();

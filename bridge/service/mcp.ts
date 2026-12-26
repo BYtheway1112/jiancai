@@ -7,15 +7,22 @@ import {
     ALLOWED_SHEETS,
     archiveExcelArgsSchema,
     cancelTaskArgsSchema,
+    createArchiveManifestArgsSchema,
     downloadVideoArgsSchema,
     extractCommentsArgsSchema,
     resumeCommentsArgsSchema,
     filterCommentsArgsSchema,
+    exportObsidianArgsSchema,
     getQueueArgsSchema,
     getReportArgsSchema,
     getTaskArgsSchema,
     jiancaiStatusArgsSchema,
     parseArchiveIntentArgsSchema,
+    inspectCommentLinksArgsSchema,
+    listArchiveRulesArgsSchema,
+    previewArchiveRuleArgsSchema,
+    saveArchiveRuleArgsSchema,
+    taskConsoleArgsSchema,
     listTasksArgsSchema,
     resumeTaskArgsSchema,
     retryFailedArgsSchema,
@@ -233,6 +240,55 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
             reason: safeReasonSchema.optional(),
         },
         cancelTaskArgsSchema,
+    );
+
+    register(
+        'task_console',
+        'Unified local console for comment, video and workbook tasks. Supports compact search and queue state without creating a new cloud service.',
+        {
+            limit: z.number().int().positive().max(100).optional(),
+            query: z.string().trim().max(256).optional(),
+            state: taskStateSchema.optional(),
+            agentId: safeActorSchema.optional(),
+        },
+        taskConsoleArgsSchema,
+    );
+
+    register(
+        'inspect_comment_links',
+        'Inspect an existing comment JSON archive for safe, query-stripped links, platform links, media links and hashtags. This never downloads comment media.',
+        {input: z.string().trim().min(1).max(4096), output: safeAliasSchema.optional(), agentId: safeActorSchema.optional(), owner: safeActorSchema.optional()},
+        inspectCommentLinksArgsSchema,
+    );
+
+    register(
+        'save_archive_rule',
+        'Save a local archive path rule with safe filename handling and an explicit collision policy.',
+        {name: z.string().trim().min(1).max(80), template: z.string().trim().min(1).max(512), collision: z.enum(['suffix', 'skip', 'overwrite']).optional(), description: z.string().trim().max(512).optional()},
+        saveArchiveRuleArgsSchema,
+    );
+
+    register('list_archive_rules', 'List local archive rules.', {}, listArchiveRulesArgsSchema);
+
+    register(
+        'preview_archive_rule',
+        'Render an archive rule against sample metadata without touching the filesystem.',
+        {rule: z.string().trim().min(1).max(80).optional(), template: z.string().trim().min(1).max(512).optional(), platform: z.enum(['xhs', 'dy']).optional(), author: z.string().max(256).optional(), title: z.string().max(512).optional(), workId: z.string().max(128).optional(), date: z.string().max(64).optional(), kind: z.string().max(64).optional(), tag: z.string().max(128).optional()},
+        previewArchiveRuleArgsSchema,
+    );
+
+    register(
+        'export_obsidian',
+        'Export an existing local comment or metadata JSON archive to one Obsidian Markdown note under an explicitly configured output alias.',
+        {input: z.string().trim().min(1).max(4096), output: safeAliasSchema, rule: z.string().trim().max(80).optional(), tag: z.string().trim().max(128).optional(), includeComments: z.boolean().optional(), agentId: safeActorSchema.optional(), owner: safeActorSchema.optional()},
+        exportObsidianArgsSchema,
+    );
+
+    register(
+        'create_archive_manifest',
+        'Create a safe, resumable local manifest for an explicitly supplied creator, collection, series or mixed URL list. It never opens a page or starts the 323-item historical task.',
+        {urls: z.array(z.string().trim().min(1).max(4096)).min(1).max(5000), output: safeAliasSchema.optional(), kind: z.enum(['creator', 'collection', 'series', 'mixed']).optional(), title: z.string().trim().max(512).optional(), author: z.string().trim().max(256).optional(), agentId: safeActorSchema.optional(), owner: safeActorSchema.optional()},
+        createArchiveManifestArgsSchema,
     );
 
     return server;
