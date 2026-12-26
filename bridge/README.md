@@ -14,20 +14,25 @@
 
 ## 2. 安装与构建
 
-解压 Bridge 安装包或打开源码根目录，进入 `bridge` 并执行安装与编译。
+Release 中的 `jiancai-bridge-*.zip` 是已编译的运行包，包含 `dist` 和依赖清单。解压后直接安装运行依赖即可，不需要在运行包内重新编译。
+
+```bash
+cd jiancai-bridge-0.8.0
+npm ci
+node dist/cli/index.js --help
+```
+
+如果你打开的是 GitHub 源码或源码仓库，则进入源码中的 `bridge` 目录执行编译：
 
 ```bash
 cd bridge
 npm ci && npm run build
+node dist/cli/index.js --help
 ```
 
-构建完成后，可通过以下方式运行 CLI：
+也可以在源码的 `bridge` 目录下通过 `npm link` 注册全局命令 `jiancai`：
 
 ```bash
-# 直接运行编译产物
-node dist/cli/index.js --help
-
-# 或在 bridge 目录下通过 npm link 注册全局命令 jiancai
 npm link
 jiancai --help
 ```
