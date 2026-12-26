@@ -5,7 +5,7 @@ import type { Method } from '../contracts/index.js';
 import { safeError } from '../service/security.js';
 import { methodSchemas as ToolSchemas } from '../service/schemas.js';
 
-export const CLI_VERSION = '0.4.2';
+export const CLI_VERSION = '0.5.0';
 
 export interface CliBridgeDeps {
     call(method: Method, args: Record<string, unknown>): Promise<any>;

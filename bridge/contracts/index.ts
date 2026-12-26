@@ -6,6 +6,8 @@ export type ToolArgs = {
     jiancai_status: {};
     download_video: {url?: string; sourceRef?: string; expectedId?: string; output?: string; agentId?: string; owner?: string};
     extract_comments: {url: string; expectedId?: string; limit?: number; includeReplies?: boolean; output?: string; agentId?: string; owner?: string};
+    filter_comments: {input: string; includeKeywords?: string[]; excludeKeywords?: string[]; author?: string; minLikes?: number; since?: number; until?: number; kind?: 'all'|'root'|'reply'; output?: string; agentId?: string; owner?: string};
+    parse_archive_intent: {text: string};
     archive_excel: {input: string; sheets?: string[]; rows?: number[]; output?: string; dryRun?: boolean; agentId?: string; owner?: string};
     get_task: {taskId: string; sinceRevision?: number; waitMs?: number};
     resume_task: {taskId: string; filter?: 'unfinished' | 'unverified' | 'failed'};
@@ -80,6 +82,12 @@ export type CommentReadResult = {
     author: string;
     comments: CommentRecord[];
     truncated: boolean;
+    pages?: number;
+    fetchedCount?: number;
+    hasMore?: boolean;
+    partial?: boolean;
+    partialReason?: 'request_failed'|'cursor_stalled'|'page_loading'|'platform_blocked';
+    duplicatesRemoved?: number;
 };
 
 export type FromChrome =
@@ -87,7 +95,7 @@ export type FromChrome =
     | {type:'auth'; proof:string}
     | {type:'ping'}
     | (Bound & {type:'sources'; id:string; urls:string[]; title:string; author:string; duration?:number})
-    | (Bound & {type:'comment_chunk'; id:string; title:string; author:string; comments:CommentRecord[]; done:boolean; truncated:boolean})
+    | (Bound & {type:'comment_chunk'; id:string; title:string; author:string; comments:CommentRecord[]; done:boolean; truncated:boolean; pages?:number; fetchedCount?:number; hasMore?:boolean; partial?:boolean; partialReason?:CommentReadResult['partialReason']; duplicatesRemoved?:number})
     | (Bound & {type:'error'; reason:Failure; retryAfter?:number; detail?:TabTakenDetail})
     | (Bound & {type:'begin'; bytes?:number})
     | (Bound & {type:'end'; bytes:number});

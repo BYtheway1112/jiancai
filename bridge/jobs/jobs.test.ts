@@ -195,7 +195,7 @@ async function attachMockChrome(
         ws.once('error', reject);
     });
     const clientNonce = generateNonce();
-    ws.send(JSON.stringify({ type: 'hello', nonce: clientNonce, version: '0.4.2' }));
+    ws.send(JSON.stringify({ type: 'hello', nonce: clientNonce, version: '0.5.0' }));
     const challenge = await new Promise<{ nonce: string }>((resolve) => {
         ws.once('message', d => resolve(JSON.parse(d.toString())));
     });

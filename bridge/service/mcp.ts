@@ -9,10 +9,12 @@ import {
     cancelTaskArgsSchema,
     downloadVideoArgsSchema,
     extractCommentsArgsSchema,
+    filterCommentsArgsSchema,
     getQueueArgsSchema,
     getReportArgsSchema,
     getTaskArgsSchema,
     jiancaiStatusArgsSchema,
+    parseArchiveIntentArgsSchema,
     listTasksArgsSchema,
     resumeTaskArgsSchema,
     retryFailedArgsSchema,
@@ -121,6 +123,32 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
             owner: safeActorSchema.optional(),
         },
         extractCommentsArgsSchema,
+    );
+
+    register(
+        'filter_comments',
+        'Filter an existing local comment JSON archive by keywords, author, likes, time, or root/reply kind and write new JSON, CSV, and Markdown files without making platform requests.',
+        {
+            input: z.string().trim().min(1).max(4096),
+            includeKeywords: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+            excludeKeywords: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+            author: z.string().trim().min(1).max(256).optional(),
+            minLikes: z.number().int().nonnegative().max(10_000_000).optional(),
+            since: z.number().int().nonnegative().optional(),
+            until: z.number().int().nonnegative().optional(),
+            kind: z.enum(['all', 'root', 'reply']).optional(),
+            output: safeAliasSchema.optional(),
+            agentId: safeActorSchema.optional(),
+            owner: safeActorSchema.optional(),
+        },
+        filterCommentsArgsSchema,
+    );
+
+    register(
+        'parse_archive_intent',
+        'Parse a Chinese natural-language archive request into a safe structured intent. This tool never downloads, extracts comments, or writes files.',
+        {text: z.string().trim().min(1).max(4096)},
+        parseArchiveIntentArgsSchema,
     );
 
     register(

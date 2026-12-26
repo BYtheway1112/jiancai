@@ -387,6 +387,12 @@ export function createBridgeRuntime(env: BridgeEnv) {
                             comments: batches[i],
                             done: i === batches.length - 1,
                             truncated: result.truncated,
+                            ...(result.pages !== undefined ? {pages: result.pages} : {}),
+                            ...(result.fetchedCount !== undefined ? {fetchedCount: result.fetchedCount} : {}),
+                            ...(result.hasMore !== undefined ? {hasMore: result.hasMore} : {}),
+                            ...(result.partial !== undefined ? {partial: result.partial} : {}),
+                            ...(result.partialReason ? {partialReason: result.partialReason} : {}),
+                            ...(result.duplicatesRemoved !== undefined ? {duplicatesRemoved: result.duplicatesRemoved} : {}),
                         });
                     }
                     return;

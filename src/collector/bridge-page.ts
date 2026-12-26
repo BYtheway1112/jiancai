@@ -147,6 +147,34 @@ async function readCommentsFromPage(
     if (barrierReason) return {reason: barrierReason};
     const max = Math.max(1, Math.min(5000, Math.floor(limit)));
     const comments: CommentRecord[] = [];
+    const seenIds = new Set<string>();
+    let duplicatesRemoved = 0;
+    let pages = 0;
+    let hasMore = false;
+    let partialReason: CommentReadResult['partialReason'];
+    const append = (comment: CommentRecord) => {
+        const key = String(comment.id || '').trim() || `${comment.parentId || ''}\u0000${comment.authorId || comment.authorName || ''}\u0000${comment.createdAt || ''}\u0000${comment.text}`;
+        if (seenIds.has(key)) {
+            duplicatesRemoved += 1;
+            return false;
+        }
+        seenIds.add(key);
+        comments.push(comment);
+        return true;
+    };
+    const result = (id: string, title: string, author: string): CommentReadResult => ({
+        id,
+        title,
+        author,
+        comments,
+        truncated: comments.length >= max,
+        pages,
+        fetchedCount: comments.length,
+        hasMore,
+        partial: Boolean(partialReason),
+        ...(partialReason ? {partialReason} : {}),
+        duplicatesRemoved,
+    });
     let title = '';
     let author = '';
 
@@ -158,56 +186,92 @@ async function readCommentsFromPage(
         author = String(raw?.user?.nickname || '');
         const u = new URL(href);
         const token = u.searchParams.get('xsec_token') || raw?.xsec_token || raw?.xsecToken || '';
-        const root: any[] = [];
         let cursor = '';
         const seen = new Set<string>();
         while (comments.length < max) {
-            if (seen.has(String(cursor))) break;
+            if (seen.has(String(cursor))) {
+                partialReason = 'cursor_stalled';
+                break;
+            }
             seen.add(String(cursor));
-            const page = await getCommentPage({
-                note_id: id,
-                cursor,
-                xsec_token: token,
-                top_comment_id: '',
-                image_formats: 'jpg,webp,avif',
-            });
-            if (!page?.comments?.length) break;
-            root.push(...page.comments);
-            if (!page.has_more || !page.cursor) break;
+            let page: any;
+            try {
+                page = await getCommentPage({
+                    note_id: id,
+                    cursor,
+                    xsec_token: token,
+                    top_comment_id: '',
+                    image_formats: 'jpg,webp,avif',
+                });
+                pages += 1;
+            } catch {
+                partialReason = 'request_failed';
+                break;
+            }
+            if (!page?.comments?.length) {
+                hasMore = Boolean(page?.has_more);
+                break;
+            }
+            for (const comment of page.comments) {
+                if (comments.length >= max) break;
+                append(xhsCommentRecord(comment, id));
+                if (!includeReplies || comments.length >= max) continue;
+                const rootId = String(comment.id);
+                const inline = Array.isArray(comment.sub_comments) ? comment.sub_comments : [];
+                for (const reply of inline) {
+                    if (comments.length >= max) break;
+                    append(xhsCommentRecord(reply, id, rootId));
+                }
+                let subCursor = String(comment.sub_comment_cursor || '');
+                const subSeen = new Set<string>();
+                while (comment.sub_comment_has_more && comments.length < max) {
+                    if (subSeen.has(subCursor)) {
+                        partialReason = 'cursor_stalled';
+                        break;
+                    }
+                    subSeen.add(subCursor);
+                    let subPage: any;
+                    try {
+                        subPage = await getCommentSubPage({
+                            note_id: id,
+                            xsec_token: token,
+                            root_comment_id: rootId,
+                            num: Math.min(20, max - comments.length),
+                            cursor: subCursor,
+                            image_formats: 'jpg,webp,avif',
+                            top_comment_id: '',
+                        });
+                        pages += 1;
+                    } catch {
+                        partialReason = 'request_failed';
+                        break;
+                    }
+                    for (const reply of subPage?.comments || []) {
+                        if (comments.length >= max) break;
+                        append(xhsCommentRecord(reply, id, rootId));
+                    }
+                    if (!subPage?.has_more) break;
+                    if (!subPage.cursor) {
+                        partialReason = 'cursor_stalled';
+                        break;
+                    }
+                    subCursor = String(subPage.cursor);
+                }
+                if (partialReason) break;
+            }
+            if (partialReason || comments.length >= max) {
+                hasMore = Boolean(page.has_more);
+                break;
+            }
+            if (!page.has_more) break;
+            if (!page.cursor) {
+                partialReason = 'cursor_stalled';
+                hasMore = true;
+                break;
+            }
             cursor = page.cursor;
         }
-        for (const comment of root) {
-            if (comments.length >= max) break;
-            comments.push(xhsCommentRecord(comment, id));
-            if (!includeReplies) continue;
-            const inline = Array.isArray(comment.sub_comments) ? comment.sub_comments : [];
-            for (const reply of inline) {
-                if (comments.length >= max) break;
-                comments.push(xhsCommentRecord(reply, id, String(comment.id)));
-            }
-            let subCursor = String(comment.sub_comment_cursor || '');
-            const subSeen = new Set<string>();
-            while (comment.sub_comment_has_more && comments.length < max) {
-                if (subSeen.has(subCursor)) break;
-                subSeen.add(subCursor);
-                const page = await getCommentSubPage({
-                    note_id: id,
-                    xsec_token: token,
-                    root_comment_id: String(comment.id),
-                    num: Math.min(20, max - comments.length),
-                    cursor: subCursor,
-                    image_formats: 'jpg,webp,avif',
-                    top_comment_id: '',
-                });
-                for (const reply of page?.comments || []) {
-                    if (comments.length >= max) break;
-                    comments.push(xhsCommentRecord(reply, id, String(comment.id)));
-                }
-                if (!page?.has_more || !page.cursor) break;
-                subCursor = page.cursor;
-            }
-        }
-        return {id, title, author, comments, truncated: comments.length >= max};
+        return result(id, title, author);
     }
 
     // Comment extraction should not depend on the separate work-detail collector.
@@ -216,13 +280,13 @@ async function readCommentsFromPage(
     // local archive, so prefer DOM text and keep the comment request independent.
     title = String(document.querySelector('h1')?.textContent || '').trim();
     author = String(document.querySelector('a[href*="/user/"]')?.textContent || '').trim();
-    const domResult = await readDouyinCommentsFromDom(id, limit, includeReplies);
-    if (domResult) return domResult;
     let cursor = 0;
     const seen = new Set<string>();
-    const roots: any[] = [];
     while (comments.length < max) {
-        if (seen.has(String(cursor))) break;
+        if (seen.has(String(cursor))) {
+            partialReason = 'cursor_stalled';
+            break;
+        }
         seen.add(String(cursor));
         const commentParams = {
             aweme_id: id,
@@ -230,42 +294,76 @@ async function readCommentsFromPage(
             count: Math.min(20, max - comments.length),
             item_type: 0,
         };
-        const page = await dyCommentRequest('/aweme/v1/web/comment/list/', commentParams, () => getCommentList(commentParams));
-        if (!page?.comments?.length) break;
-        roots.push(...page.comments);
+        let page: any;
+        try {
+            page = await dyCommentRequest('/aweme/v1/web/comment/list/', commentParams, () => getCommentList(commentParams));
+            pages += 1;
+        } catch {
+            partialReason = 'request_failed';
+            break;
+        }
+        if (!page?.comments?.length) {
+            hasMore = Boolean(page?.has_more);
+            break;
+        }
+        for (const comment of page.comments) {
+            if (comments.length >= max) break;
+            const rootId = String(comment.cid);
+            append(dyCommentRecord(comment, id));
+            if (!includeReplies || comments.length >= max) continue;
+            for (const reply of comment.reply_comment || []) {
+                if (comments.length >= max) break;
+                append(dyCommentRecord(reply, id, rootId));
+            }
+            let replyCursor = 0;
+            const replySeen = new Set<string>();
+            while (Number(comment.reply_comment_total || 0) > 0 && comments.length < max) {
+                if (replySeen.has(String(replyCursor))) {
+                    partialReason = 'cursor_stalled';
+                    break;
+                }
+                replySeen.add(String(replyCursor));
+                const replyParams = {
+                    item_id: id,
+                    comment_id: rootId,
+                    cursor: replyCursor,
+                    count: Math.min(20, max - comments.length),
+                    item_type: 0,
+                };
+                let replyPage: any;
+                try {
+                    replyPage = await dyCommentRequest('/aweme/v1/web/comment/list/reply/', replyParams, () => getCommentReplyList(replyParams));
+                    pages += 1;
+                } catch {
+                    partialReason = 'request_failed';
+                    break;
+                }
+                for (const reply of replyPage?.comments || []) {
+                    if (comments.length >= max) break;
+                    append(dyCommentRecord(reply, id, rootId));
+                }
+                if (!replyPage?.has_more) break;
+                if (replyPage.cursor === undefined || replyPage.cursor === replyCursor) {
+                    partialReason = 'cursor_stalled';
+                    break;
+                }
+                replyCursor = Number(replyPage.cursor);
+            }
+            if (partialReason) break;
+        }
+        if (partialReason || comments.length >= max) {
+            hasMore = Boolean(page.has_more);
+            break;
+        }
         if (!page.has_more) break;
+        if (page.cursor === undefined || page.cursor === cursor) {
+            partialReason = 'cursor_stalled';
+            hasMore = true;
+            break;
+        }
         cursor = page.cursor;
     }
-    for (const comment of roots) {
-        if (comments.length >= max) break;
-        comments.push(dyCommentRecord(comment, id));
-        if (!includeReplies) continue;
-        for (const reply of comment.reply_comment || []) {
-            if (comments.length >= max) break;
-            comments.push(dyCommentRecord(reply, id, String(comment.cid)));
-        }
-        let replyCursor = 0;
-        const replySeen = new Set<string>();
-        while (Number(comment.reply_comment_total || 0) > 0 && comments.length < max) {
-            if (replySeen.has(String(replyCursor))) break;
-            replySeen.add(String(replyCursor));
-            const replyParams = {
-                item_id: id,
-                comment_id: String(comment.cid),
-                cursor: replyCursor,
-                count: Math.min(20, max - comments.length),
-                item_type: 0,
-            };
-            const page = await dyCommentRequest('/aweme/v1/web/comment/list/reply/', replyParams, () => getCommentReplyList(replyParams));
-            for (const reply of page?.comments || []) {
-                if (comments.length >= max) break;
-                if (!comments.some(item => item.id === String(reply.cid))) comments.push(dyCommentRecord(reply, id, String(comment.cid)));
-            }
-            if (!page?.has_more) break;
-            replyCursor = page.cursor;
-        }
-    }
-    return {id, title, author, comments, truncated: comments.length >= max};
+    return result(id, title, author);
 }
 
 function barrier(): Failure | undefined {

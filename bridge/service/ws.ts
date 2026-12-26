@@ -537,6 +537,12 @@ export class ChromeBridgeServer extends EventEmitter {
             this.activeComments.result.author = msg.author;
             this.activeComments.result.comments.push(...msg.comments);
             this.activeComments.result.truncated = msg.truncated;
+            if (msg.pages !== undefined) this.activeComments.result.pages = msg.pages;
+            if (msg.fetchedCount !== undefined) this.activeComments.result.fetchedCount = msg.fetchedCount;
+            if (msg.hasMore !== undefined) this.activeComments.result.hasMore = msg.hasMore;
+            if (msg.partial !== undefined) this.activeComments.result.partial = msg.partial;
+            if (msg.partialReason !== undefined) this.activeComments.result.partialReason = msg.partialReason;
+            if (msg.duplicatesRemoved !== undefined) this.activeComments.result.duplicatesRemoved = msg.duplicatesRemoved;
             if (msg.done) {
                 const pending = this.activeComments;
                 this.activeComments = null;

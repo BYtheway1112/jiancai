@@ -55,6 +55,30 @@ export const extractCommentsArgsSchema = z.object({
     owner: safeActorSchema.optional(),
 }).strict();
 
+export const commentFilterFields = {
+    includeKeywords: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+    excludeKeywords: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+    author: z.string().trim().min(1).max(256).optional(),
+    minLikes: z.number().int().nonnegative().max(10_000_000).optional(),
+    since: z.number().int().nonnegative().optional(),
+    until: z.number().int().nonnegative().optional(),
+    kind: z.enum(['all', 'root', 'reply']).optional(),
+};
+
+export const filterCommentsArgsSchema = z.object({
+    input: z.string().trim().min(1).max(4096),
+    ...commentFilterFields,
+    output: safeAliasSchema.optional(),
+    agentId: safeActorSchema.optional(),
+    owner: safeActorSchema.optional(),
+}).strict().refine(data => data.since === undefined || data.until === undefined || data.since <= data.until, {
+    message: 'since must be earlier than or equal to until',
+});
+
+export const parseArchiveIntentArgsSchema = z.object({
+    text: z.string().trim().min(1).max(4096),
+}).strict();
+
 export const ALLOWED_SHEETS = ['小红书视频', '抖音视频'] as const;
 
 export const archiveExcelArgsSchema = z.object({
@@ -110,6 +134,8 @@ export const methodSchemas = {
     jiancai_status: jiancaiStatusArgsSchema,
     download_video: downloadVideoArgsSchema,
     extract_comments: extractCommentsArgsSchema,
+    filter_comments: filterCommentsArgsSchema,
+    parse_archive_intent: parseArchiveIntentArgsSchema,
     archive_excel: archiveExcelArgsSchema,
     get_task: getTaskArgsSchema,
     resume_task: resumeTaskArgsSchema,
@@ -129,6 +155,8 @@ export const ipcRequestSchema = z.object({
         'jiancai_status',
         'download_video',
         'extract_comments',
+        'filter_comments',
+        'parse_archive_intent',
         'archive_excel',
         'get_task',
         'resume_task',
@@ -216,6 +244,12 @@ export const fromChromeSchema: z.ZodType<FromChrome> = z.discriminatedUnion('typ
         }).strict()).max(200),
         done: z.boolean(),
         truncated: z.boolean(),
+        pages: z.number().int().nonnegative().optional(),
+        fetchedCount: z.number().int().nonnegative().optional(),
+        hasMore: z.boolean().optional(),
+        partial: z.boolean().optional(),
+        partialReason: z.enum(['request_failed', 'cursor_stalled', 'page_loading', 'platform_blocked']).optional(),
+        duplicatesRemoved: z.number().int().nonnegative().optional(),
     }).strict(),
     z.object({
         ...boundFields,

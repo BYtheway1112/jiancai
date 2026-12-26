@@ -2,6 +2,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import type { Archive, Config, Entry, Method, Platform, Row } from '../contracts/index.js';
+import { dedupeComments, filterComments, parseArchiveIntent, type CommentFilter } from '../comments.js';
 import { PORT } from '../contracts/index.js';
 import { resolveShortLink, type FetchFn } from '../jobs/network.js';
 import { JobScheduler } from '../jobs/scheduler.js';
@@ -28,6 +29,7 @@ import {
     getLockPath,
     getSocketPath,
     isExistingDir,
+    isPathInside,
     loadConfig,
     loadPairing,
     resolveInputPath,
@@ -238,7 +240,7 @@ function commentCsv(result: {comments: Array<Record<string, unknown>>}): string 
     return rows.map(row => row.map(csvCell).join(',')).join('\n') + '\n';
 }
 
-function commentMarkdown(result: {platform: string; workId: string; title: string; author: string; comments: Array<Record<string, unknown>>; truncated: boolean}): string {
+function commentMarkdown(result: {platform: string; workId: string; title: string; author: string; comments: Array<Record<string, unknown>>; truncated: boolean; partial?: boolean; partialReason?: string; pages?: number; hasMore?: boolean}): string {
     const lines = [
         '# 评论区归档',
         '',
@@ -247,6 +249,9 @@ function commentMarkdown(result: {platform: string; workId: string; title: strin
         `- 标题：${result.title || '未取得'}`,
         `- 作者：${result.author || '未取得'}`,
         `- 评论数：${result.comments.length}${result.truncated ? '（达到本次上限）' : ''}`,
+        ...(result.pages !== undefined ? [`- 读取页数：${result.pages}`] : []),
+        ...(result.hasMore !== undefined ? [`- 平台仍有更多：${result.hasMore ? '是' : '否'}`] : []),
+        ...(result.partial ? [`- 抓取状态：部分完成${result.partialReason ? `（${result.partialReason}）` : ''}`] : []),
         '',
     ];
     for (const [index, comment] of result.comments.entries()) {
@@ -261,6 +266,59 @@ function commentMarkdown(result: {platform: string; workId: string; title: strin
         lines.push('');
     }
     return lines.join('\n');
+}
+
+type CommentArchivePayload = {
+    platform: string;
+    workId: string;
+    page?: string;
+    title: string;
+    author: string;
+    comments: Array<Record<string, unknown>>;
+    truncated: boolean;
+    extractedAt?: string;
+    pages?: number;
+    fetchedCount?: number;
+    hasMore?: boolean;
+    partial?: boolean;
+    partialReason?: string;
+    duplicatesRemoved?: number;
+    [key: string]: unknown;
+};
+
+async function writeCommentFiles(commentDir: string, stem: string, payload: CommentArchivePayload): Promise<{json: string; csv: string; markdown: string}> {
+    const jsonPath = path.join(commentDir, `${stem}.json`);
+    const csvPath = path.join(commentDir, `${stem}.csv`);
+    const mdPath = path.join(commentDir, `${stem}.md`);
+    await fsp.writeFile(jsonPath, JSON.stringify(payload, null, 2) + '\n', {mode: 0o600});
+    await fsp.writeFile(csvPath, commentCsv(payload), {mode: 0o600});
+    await fsp.writeFile(mdPath, commentMarkdown(payload), {mode: 0o600});
+    return {json: jsonPath, csv: csvPath, markdown: mdPath};
+}
+
+async function resolveCommentInputPath(input: string, config: Config): Promise<string> {
+    if (!input || input.includes('\0')) throw new BridgeError('invalid_input', 'Comment input path is required');
+    const roots = [...config.inputs, ...Object.values(config.outputs)];
+    const canonicalRoots: string[] = [];
+    for (const root of roots) {
+        try { canonicalRoots.push(await fsp.realpath(root)); } catch { /* ignore missing configured roots */ }
+    }
+    if (!canonicalRoots.length) throw new BridgeError('unauthorized_input', 'No authorized comment input root is available');
+    const candidate = path.isAbsolute(input) ? path.resolve(input) : path.resolve(canonicalRoots[0], input);
+    let realCandidate: string;
+    try { realCandidate = await fsp.realpath(candidate); }
+    catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') throw new BridgeError('input_not_found', 'Comment input file does not exist');
+        throw new BridgeError('input_unreadable', 'Unable to access comment input file');
+    }
+    if (!canonicalRoots.some(root => isPathInside(root, realCandidate))) {
+        throw new BridgeError('unauthorized_input', 'Comment input path is outside authorized input and output roots');
+    }
+    const st = await fsp.stat(realCandidate);
+    if (!st.isFile() || path.extname(realCandidate).toLowerCase() !== '.json') {
+        throw new BridgeError('invalid_input', 'Comment input must be a JSON file');
+    }
+    return realCandidate;
 }
 
 function parseSourceStrict(archive: Archive, rawSource: string, expectedId?: string): Row {
@@ -917,38 +975,103 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                         limit,
                         includeReplies,
                     });
-                    const payload = {
+                    const normalized = dedupeComments(result.comments);
+                    const payload: CommentArchivePayload = {
                         platform: row.platform,
                         workId: row.id,
                         page: row.page,
                         title: result.title || row.title,
                         author: result.author || row.author,
-                        comments: result.comments,
+                        comments: normalized.comments,
                         truncated: result.truncated,
                         extractedAt: new Date().toISOString(),
+                        ...(result.pages !== undefined ? {pages: result.pages} : {}),
+                        fetchedCount: result.fetchedCount ?? result.comments.length,
+                        ...(result.hasMore !== undefined ? {hasMore: result.hasMore} : {}),
+                        ...(result.partial !== undefined ? {partial: result.partial} : {}),
+                        ...(result.partialReason ? {partialReason: result.partialReason} : {}),
+                        duplicatesRemoved: (result.duplicatesRemoved || 0) + normalized.duplicatesRemoved,
                         ...(agentId ? {agentId} : {}),
                         ...(owner ? {owner} : {}),
                     };
                     const stem = `${row.platform === 'xhs' ? '小红书' : '抖音'}-${row.id}-评论`;
-                    const jsonPath = path.join(commentDir, `${stem}.json`);
-                    const csvPath = path.join(commentDir, `${stem}.csv`);
-                    const mdPath = path.join(commentDir, `${stem}.md`);
-                    await fsp.writeFile(jsonPath, JSON.stringify(payload, null, 2) + '\n', {mode: 0o600});
-                    await fsp.writeFile(csvPath, commentCsv(payload as any), {mode: 0o600});
-                    await fsp.writeFile(mdPath, commentMarkdown(payload as any), {mode: 0o600});
+                    const files = await writeCommentFiles(commentDir, stem, payload);
                     return {
                         platform: row.platform,
                         workId: row.id,
                         title: payload.title,
                         author: payload.author,
                         count: payload.comments.length,
+                        fetchedCount: payload.fetchedCount,
                         truncated: payload.truncated,
+                        ...(payload.pages !== undefined ? {pages: payload.pages} : {}),
+                        ...(payload.hasMore !== undefined ? {hasMore: payload.hasMore} : {}),
+                        ...(payload.partial !== undefined ? {partial: payload.partial} : {}),
+                        ...(payload.partialReason ? {partialReason: payload.partialReason} : {}),
+                        duplicatesRemoved: payload.duplicatesRemoved,
                         includeReplies,
                         outputAlias: alias,
                         outputDir: commentDir,
-                        files: {json: jsonPath, csv: csvPath, markdown: mdPath},
+                        files,
                     };
                 }
+
+                case 'filter_comments': {
+                    const config = await getConfig();
+                    const inputPath = await resolveCommentInputPath(String(args.input), config);
+                    let source: any;
+                    try { source = JSON.parse(await fsp.readFile(inputPath, 'utf8')); }
+                    catch { throw new BridgeError('invalid_input', 'Comment input is not valid JSON'); }
+                    if (!source || typeof source !== 'object' || !Array.isArray(source.comments) || typeof source.workId !== 'string') {
+                        throw new BridgeError('invalid_input', 'Comment input JSON has an invalid archive shape');
+                    }
+                    const filter: CommentFilter = {
+                        ...(Array.isArray(args.includeKeywords) ? {includeKeywords: args.includeKeywords.map(String)} : {}),
+                        ...(Array.isArray(args.excludeKeywords) ? {excludeKeywords: args.excludeKeywords.map(String)} : {}),
+                        ...(typeof args.author === 'string' ? {author: args.author} : {}),
+                        ...(typeof args.minLikes === 'number' ? {minLikes: args.minLikes} : {}),
+                        ...(typeof args.since === 'number' ? {since: args.since} : {}),
+                        ...(typeof args.until === 'number' ? {until: args.until} : {}),
+                        ...(typeof args.kind === 'string' ? {kind: args.kind as CommentFilter['kind']} : {}),
+                    };
+                    const normalized = dedupeComments(source.comments as any[]);
+                    const selected = filterComments(normalized.comments, filter);
+                    const {alias, dir} = await resolveOutputDir(typeof args.output === 'string' ? args.output : undefined, config, {create: true});
+                    const safeRoot = await ensureSafeRoot(dir);
+                    const commentDir = await ensureSafeRoot(path.join(safeRoot, '评论区'));
+                    const base = path.basename(inputPath, '.json');
+                    const payload: CommentArchivePayload = {
+                        platform: String(source.platform || ''),
+                        workId: String(source.workId),
+                        ...(typeof source.page === 'string' ? {page: source.page} : {}),
+                        title: String(source.title || ''),
+                        author: String(source.author || ''),
+                        comments: selected,
+                        truncated: Boolean(source.truncated),
+                        filteredAt: new Date().toISOString(),
+                        sourceFile: inputPath,
+                        sourceCount: normalized.comments.length,
+                        count: selected.length,
+                        filter,
+                        ...(source.extractedAt ? {extractedAt: source.extractedAt} : {}),
+                    };
+                    const files = await writeCommentFiles(commentDir, `${base}-筛选`, payload);
+                    return {
+                        platform: payload.platform,
+                        workId: payload.workId,
+                        sourceFile: inputPath,
+                        sourceCount: normalized.comments.length,
+                        count: selected.length,
+                        duplicatesRemoved: normalized.duplicatesRemoved,
+                        filter,
+                        outputAlias: alias,
+                        outputDir: commentDir,
+                        files,
+                    };
+                }
+
+                case 'parse_archive_intent':
+                    return parseArchiveIntent(String(args.text));
 
                 case 'archive_excel': {
                     const input = String(args.input);
