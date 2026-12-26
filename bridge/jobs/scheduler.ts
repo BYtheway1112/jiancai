@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import EventEmitter from 'node:events';
 import fsp, {constants} from 'node:fs/promises';
 import path from 'node:path';
-import type { Archive, Config, Entry, Failure, Media, Platform, Row } from '../contracts/index.js';
+import type { Archive, Config, Entry, Failure, Media, Platform, Row, TabTakenDetail } from '../contracts/index.js';
 import {
     BridgeError,
     isAllowedMediaUrl,
@@ -16,12 +16,14 @@ import {
 import { ChromeBridgeServer, ChromeRequestError } from '../service/ws.js';
 import { downloadDirectToPart, resolveShortLink, type FetchFn } from './network.js';
 import {
+    BROWSER_RESOURCE,
     defaultAdviceForReason,
     JobStore,
     type ItemRecord,
     type PlatformStates,
     type TaskRecord,
     type TaskState,
+    type TaskSummary,
 } from './store.js';
 
 export type TransientRowSource = {
@@ -40,6 +42,7 @@ export type SchedulerOptions = {
     maxRefreshRounds?: number;
     consecutiveDenialPauseThreshold?: number;
     revisionBatchInterval?: number;
+    leaseTtlMs?: number;
     /** Optional test hook invoked immediately after archive.commit succeeds and before DB state is updated. */
     onAfterCommit?: (taskId: string, idx: number, relativePath: string) => void | Promise<void>;
 };
@@ -82,6 +85,10 @@ export class JobScheduler extends EventEmitter {
     private readonly failedBrowserUrlsByItem = new Map<string, Set<string>>();
     private readonly rateLimitTimers = new Map<string, NodeJS.Timeout>();
     private readonly verifiedHistoryCache = new Map<string, Media>();
+    private readonly cancelledTasks = new Set<string>();
+    private readonly cancelReasons = new Map<string, string>();
+    private readonly taskSettledWaiters = new Map<string, Array<() => void>>();
+    private activeLeaseOwnerId: string | null = null;
     private activeTaskId: string | null = null;
     private pumping = false;
     private stopping = false;
@@ -114,6 +121,9 @@ export class JobScheduler extends EventEmitter {
 
     enqueue(taskId: string): void {
         if (this.stopping) return;
+        if (this.cancelledTasks.has(taskId)) return;
+        const task = this.options.store.getTask(taskId);
+        if (task?.state === 'cancelled') return;
         if (this.activeTaskId === taskId) {
             // Do NOT drop self-enqueue while currently active (e.g. mid-task WS reconnect or 429 timer)!
             this.pendingRequeue.add(taskId);
@@ -122,6 +132,108 @@ export class JobScheduler extends EventEmitter {
         if (this.queue.includes(taskId)) return;
         this.queue.push(taskId);
         void this.pump();
+    }
+
+    getQueueSnapshot(): { activeTaskId: string | null; queuedTaskIds: string[] } {
+        return {
+            activeTaskId: this.activeTaskId,
+            queuedTaskIds: [...this.queue],
+        };
+    }
+
+    private clearTaskRateLimitTimers(taskId: string): void {
+        for (const p of ['xhs', 'dy'] as Platform[]) {
+            const key = `${taskId}:${p}`;
+            const t = this.rateLimitTimers.get(key);
+            if (t) {
+                clearTimeout(t);
+                this.rateLimitTimers.delete(key);
+            }
+        }
+    }
+
+    private resolveTaskSettled(taskId: string): void {
+        const waiters = this.taskSettledWaiters.get(taskId);
+        if (!waiters) return;
+        this.taskSettledWaiters.delete(taskId);
+        for (const w of waiters) w();
+    }
+
+    private waitForTaskSettled(taskId: string, waitMs: number): Promise<void> {
+        if (this.activeTaskId !== taskId || waitMs <= 0) return Promise.resolve();
+        return new Promise<void>(resolve => {
+            const finish = () => {
+                clearTimeout(timer);
+                const list = this.taskSettledWaiters.get(taskId);
+                if (list) {
+                    const idx = list.indexOf(finish);
+                    if (idx !== -1) list.splice(idx, 1);
+                    if (list.length === 0) this.taskSettledWaiters.delete(taskId);
+                }
+                resolve();
+            };
+            const timer = setTimeout(finish, waitMs);
+            timer.unref?.();
+            const list = this.taskSettledWaiters.get(taskId) ?? [];
+            list.push(finish);
+            this.taskSettledWaiters.set(taskId, list);
+        });
+    }
+
+    private finalizeCancelledTask(taskId: string): void {
+        const reason = this.cancelReasons.get(taskId) ?? 'cancelled_by_user';
+        this.cancelledTasks.delete(taskId);
+        this.cancelReasons.delete(taskId);
+        this.clearTaskRateLimitTimers(taskId);
+        const items = this.options.store.getItems(taskId);
+        for (const item of items) {
+            this.failedDirectUrlsByItem.delete(taskId + ':' + item.idx);
+            this.failedBrowserUrlsByItem.delete(taskId + ':' + item.idx);
+        }
+        this.transientSources.delete(taskId);
+        this.options.store.updateTaskState(taskId, 'cancelled', {
+            bumpRevision: true,
+            stateReason: reason,
+        });
+        this.notifyRevision(taskId);
+    }
+
+    /**
+     * Cooperative task cancellation:
+     * - Queued/paused/interrupted tasks transition immediately to `cancelled`.
+     * - Running tasks mark cancellation and stop at the next safe checkpoint without brutally killing an in-progress file write or commit.
+     */
+    async cancelTask(taskId: string, reason?: string, waitMs = 3_000): Promise<TaskSummary> {
+        const task = this.options.store.getTask(taskId);
+        if (!task) {
+            throw new BridgeError('task_not_found', `Task "${taskId}" does not exist`);
+        }
+        if (task.state === 'cancelled') {
+            return this.options.store.buildSummary(taskId);
+        }
+        if (task.state === 'completed' || task.state === 'partial' || task.state === 'failed') {
+            throw new BridgeError('task_terminal', `Task "${taskId}" is already ${task.state} and cannot be cancelled`);
+        }
+
+        const safeReason = reason ? redactSecrets(reason).trim().slice(0, 128) || 'cancelled_by_user' : 'cancelled_by_user';
+        this.clearTaskRateLimitTimers(taskId);
+        this.pendingRequeue.delete(taskId);
+        const qIdx = this.queue.indexOf(taskId);
+        if (qIdx !== -1) {
+            this.queue.splice(qIdx, 1);
+        }
+
+        if (this.activeTaskId !== taskId) {
+            this.cancelReasons.set(taskId, safeReason);
+            this.finalizeCancelledTask(taskId);
+            return this.options.store.buildSummary(taskId);
+        }
+
+        // Cooperatively request stop at safe checkpoint (never kill active file writes mid-commit).
+        this.cancelledTasks.add(taskId);
+        this.cancelReasons.set(taskId, safeReason);
+        await this.waitForTaskSettled(taskId, waitMs);
+        return this.options.store.buildSummary(taskId);
     }
 
     async stop(): Promise<void> {
@@ -137,12 +249,20 @@ export class JobScheduler extends EventEmitter {
             await new Promise(r => setTimeout(r, 20));
         }
 
+        if (this.activeLeaseOwnerId) {
+            this.options.store.releaseLease(BROWSER_RESOURCE, this.activeLeaseOwnerId);
+            this.activeLeaseOwnerId = null;
+        }
+
         if (this.activeTaskId) {
             const task = this.options.store.getTask(this.activeTaskId);
             if (task && (task.state === 'running' || task.state === 'queued')) {
                 this.options.store.updateTaskState(task.taskId, 'interrupted', { bumpRevision: true });
                 this.notifyRevision(task.taskId);
             }
+        }
+        for (const taskId of [...this.taskSettledWaiters.keys()]) {
+            this.resolveTaskSettled(taskId);
         }
         this.emit('stopped');
     }
@@ -152,7 +272,7 @@ export class JobScheduler extends EventEmitter {
         const task = this.options.store.getTask(taskId);
         if (!task || cappedWait <= 0) return;
         if (task.revision > sinceRevision) return;
-        if (task.state === 'completed' || task.state === 'partial' || task.state === 'failed') return;
+        if (task.state === 'completed' || task.state === 'partial' || task.state === 'failed' || task.state === 'cancelled') return;
 
         await new Promise<void>(resolve => {
             const onRev = (changedTaskId: string) => {
@@ -196,6 +316,8 @@ export class JobScheduler extends EventEmitter {
      * 4. Reschedules any active 429 rate-limit timers for paused tasks.
      */
     async reconcileOnStartup(): Promise<{ reconciled: number; interruptedTasks: string[] }> {
+        this.options.store.clearLeasesOnStartup();
+        this.options.store.reconcileWsDiagnosticsOnStartup();
         const interrupted = this.options.store.markRunningTasksInterruptedOnStartup();
         const config = await this.options.getConfig();
         const pending = this.options.store.listPendingCommits();
@@ -482,6 +604,16 @@ export class JobScheduler extends EventEmitter {
             while (!this.stopping && this.queue.length > 0) {
                 const taskId = this.queue.shift()!;
                 this.pendingRequeue.delete(taskId);
+                if (this.cancelledTasks.has(taskId)) {
+                    this.finalizeCancelledTask(taskId);
+                    this.resolveTaskSettled(taskId);
+                    continue;
+                }
+                const preTask = this.options.store.getTask(taskId);
+                if (!preTask || preTask.state === 'cancelled') {
+                    this.resolveTaskSettled(taskId);
+                    continue;
+                }
                 this.activeTaskId = taskId;
                 this.activeAbort = new AbortController();
                 try {
@@ -500,7 +632,15 @@ export class JobScheduler extends EventEmitter {
                 } finally {
                     this.activeTaskId = null;
                     this.activeAbort = null;
-                    if (this.pendingRequeue.delete(taskId) && !this.stopping && !this.queue.includes(taskId)) {
+                    this.resolveTaskSettled(taskId);
+                    const latest = this.options.store.getTask(taskId);
+                    if (
+                        this.pendingRequeue.delete(taskId) &&
+                        !this.stopping &&
+                        latest?.state !== 'cancelled' &&
+                        !this.cancelledTasks.has(taskId) &&
+                        !this.queue.includes(taskId)
+                    ) {
                         this.queue.push(taskId);
                     }
                 }
@@ -584,7 +724,7 @@ export class JobScheduler extends EventEmitter {
         const warmupRemaining = new Set<Platform>(['xhs', 'dy']);
 
         // Loop passes so mid-task WS reconnects / 429 expirations run immediately without stalling.
-        while (!signal.aborted && !this.stopping) {
+        while (!signal.aborted && !this.stopping && !this.cancelledTasks.has(taskId)) {
             const passItems = this.options.store.getItems(taskId);
             const currentTaskBeforePass = this.options.store.getTask(taskId)!;
             const order = this.buildInterleavedOrder(passItems, currentTaskBeforePass.platformStates);
@@ -592,6 +732,10 @@ export class JobScheduler extends EventEmitter {
 
             let didWorkInPass = false;
             for (const idx of order) {
+                if (this.cancelledTasks.has(taskId)) {
+                    this.finalizeCancelledTask(taskId);
+                    return;
+                }
                 if (signal.aborted || this.stopping) {
                     this.options.store.updateTaskState(taskId, 'interrupted', { bumpRevision: true });
                     this.notifyRevision(taskId);
@@ -627,6 +771,11 @@ export class JobScheduler extends EventEmitter {
                     signal,
                 });
 
+                if (this.cancelledTasks.has(taskId)) {
+                    this.finalizeCancelledTask(taskId);
+                    return;
+                }
+
                 processedSinceBump += 1;
                 const justFinishedWarmup = warmupRemaining.delete(item.entry.platform);
                 if (justFinishedWarmup || processedSinceBump >= batchInterval) {
@@ -640,6 +789,10 @@ export class JobScheduler extends EventEmitter {
             if (!didWorkInPass) break;
         }
 
+        if (this.cancelledTasks.has(taskId)) {
+            this.finalizeCancelledTask(taskId);
+            return;
+        }
         if (signal.aborted || this.stopping) {
             this.options.store.updateTaskState(taskId, 'interrupted', { bumpRevision: true });
             this.notifyRevision(taskId);
@@ -762,6 +915,11 @@ export class JobScheduler extends EventEmitter {
                     return;
                 }
             }
+        }
+
+        // 2.5 Cross-task idempotency by (platform, work_id): never duplicate-download work already active or archived in another task
+        if (await this.skipIfCrossTaskDuplicate(taskId, item.idx, rowForArchive, task.outputDir, archive)) {
+            return;
         }
 
         if (!directUrl && !pageUrl) {
@@ -893,6 +1051,9 @@ export class JobScheduler extends EventEmitter {
                 const newKey = `${entry.platform === 'dy' ? 'douyin' : 'xiaohongshu'}:${hopRes.resolvedId}`;
                 rowForArchive.key = newKey;
                 this.options.store.updateItem(taskId, item.idx, { id: hopRes.resolvedId, key: newKey });
+                if (await this.skipIfCrossTaskDuplicate(taskId, item.idx, rowForArchive, task.outputDir, archive)) {
+                    return;
+                }
             }
         } catch (err: unknown) {
             const code = err instanceof BridgeError ? err.code : 'blocked_download';
@@ -910,7 +1071,7 @@ export class JobScheduler extends EventEmitter {
         let rounds = item.entry.rounds ?? 0;
 
         while (rounds < maxRounds) {
-            if (signal.aborted || this.stopping) return;
+            if (signal.aborted || this.stopping || this.cancelledTasks.has(taskId)) return;
 
             if (!this.options.chrome.connected) {
                 this.options.store.updateItem(taskId, item.idx, {
@@ -926,6 +1087,34 @@ export class JobScheduler extends EventEmitter {
             rounds += 1;
             this.options.store.updateItem(taskId, item.idx, { rounds });
 
+            // Acquire persistent browser resource lease so only one holder drives Chrome at a time.
+            const leaseOwnerId = crypto.randomUUID();
+            const leaseTtlMs = this.options.leaseTtlMs ?? 90_000;
+            const leaseAttempt = this.options.store.acquireLease({
+                resource: BROWSER_RESOURCE,
+                ownerId: leaseOwnerId,
+                taskId,
+                agentId: task.agentId,
+                ttlMs: leaseTtlMs,
+            });
+            if (!leaseAttempt.acquired) {
+                this.options.store.updateItem(taskId, item.idx, {
+                    status: 'waiting',
+                    reason: 'browser_lease_busy',
+                    stage: 'resolve',
+                    advice: defaultAdviceForReason('browser_lease_busy'),
+                    rounds: Math.max(0, rounds - 1),
+                }, true);
+                this.notifyRevision(taskId);
+                return;
+            }
+            this.activeLeaseOwnerId = leaseOwnerId;
+            const renewIntervalMs = Math.max(1_000, Math.floor(leaseTtlMs / 3));
+            const renewTimer = setInterval(() => {
+                this.options.store.renewLease(BROWSER_RESOURCE, leaseOwnerId, leaseTtlMs);
+            }, renewIntervalMs);
+            renewTimer.unref?.();
+
             try {
                 const outcome = await this.options.chrome.withBoundSession(
                     {
@@ -938,9 +1127,11 @@ export class JobScheduler extends EventEmitter {
                         if (rowForArchive.id && resolved.id && resolved.id !== rowForArchive.id) {
                             return { kind: 'permanent' as const, reason: 'id_conflict' as Failure };
                         }
+                        let newlyResolvedId = false;
                         if (!rowForArchive.id && resolved.id) {
                             rowForArchive.id = resolved.id;
                             rowForArchive.key = `${entry.platform === 'dy' ? 'douyin' : 'xiaohongshu'}:${resolved.id}`;
+                            newlyResolvedId = true;
                         }
                         if (resolved.title && !rowForArchive.title) rowForArchive.title = redactSecrets(resolved.title);
                         if (resolved.author && !rowForArchive.author) rowForArchive.author = redactSecrets(resolved.author);
@@ -953,6 +1144,9 @@ export class JobScheduler extends EventEmitter {
                             author: rowForArchive.author,
                             ...(rowForArchive.duration !== undefined ? { duration: rowForArchive.duration } : {}),
                         });
+                        if (newlyResolvedId && await this.skipIfCrossTaskDuplicate(taskId, item.idx, rowForArchive, task.outputDir, archive)) {
+                            return { kind: 'duplicate_work' as const };
+                        }
 
                         const cleanCandidates: Array<{ index: number; url: string }> = [];
                         let roundHadWatermark = false;
@@ -974,6 +1168,9 @@ export class JobScheduler extends EventEmitter {
                         if (roundHadSplit && cleanCandidates.length === 0) sawSplitTrackOnly = true;
 
                         for (const cand of cleanCandidates) {
+                            if (this.cancelledTasks.has(taskId)) {
+                                return { kind: 'cancelled' as const };
+                            }
                             let needBrowserFetch = false;
 
                             // Do NOT re-hammer the exact same expired/denied direct URL across rounds!
@@ -1052,6 +1249,9 @@ export class JobScheduler extends EventEmitter {
                     this.resetPlatformDenials(taskId, entry.platform);
                     return;
                 }
+                if (outcome.kind === 'duplicate_work' || outcome.kind === 'cancelled') {
+                    return;
+                }
                 if (outcome.kind === 'unverified') {
                     return;
                 }
@@ -1124,11 +1324,13 @@ export class JobScheduler extends EventEmitter {
                         return;
                     }
                     if (reason === 'tab_taken') {
+                        const detail: TabTakenDetail = err.detail ?? 'unknown';
                         this.options.store.updateItem(taskId, item.idx, {
                             status: 'waiting',
                             reason: 'tab_taken',
+                            reasonDetail: detail,
                             stage: 'resolve',
-                            advice: defaultAdviceForReason('tab_taken'),
+                            advice: defaultAdviceForReason('tab_taken', detail),
                             rounds: Math.max(0, rounds - 1),
                         }, true);
                         this.notifyRevision(taskId);
@@ -1154,6 +1356,12 @@ export class JobScheduler extends EventEmitter {
                     }
                 } else {
                     if (rounds >= maxRounds) break;
+                }
+            } finally {
+                clearInterval(renewTimer);
+                this.options.store.releaseLease(BROWSER_RESOURCE, leaseOwnerId);
+                if (this.activeLeaseOwnerId === leaseOwnerId) {
+                    this.activeLeaseOwnerId = null;
                 }
             }
         }
@@ -1291,6 +1499,38 @@ export class JobScheduler extends EventEmitter {
         }
 
         return { kind: 'committed' };
+    }
+
+    private async skipIfCrossTaskDuplicate(
+        taskId: string,
+        idx: number,
+        row: Row,
+        outputDir: string,
+        archive: Archive,
+    ): Promise<boolean> {
+        if (!row.id || !isReusableWorkKey(row)) return false;
+        const candidates = this.options.store.findExistingWorkCandidates(row.platform, row.id, taskId);
+        for (const cand of candidates) {
+            const st = cand.item.entry.status;
+            if (st === 'downloaded' || st === 'reused') {
+                if (!(await archive.reusable(cand.task.outputDir, cand.item.entry))) {
+                    continue;
+                }
+            }
+            this.options.store.updateItem(taskId, idx, {
+                status: 'skipped',
+                reason: 'duplicate_work',
+                reasonDetail: null,
+                stage: 'dedup',
+                advice: `作品已在任务 ${cand.task.taskId} 中存在，已跳过重复下载`,
+            });
+            const updated = this.options.store.getItem(taskId, idx);
+            if (updated) {
+                await archive.append(outputDir, updated.entry).catch(() => {});
+            }
+            return true;
+        }
+        return false;
     }
 
     private async markReused(

@@ -1,9 +1,35 @@
 import { z } from 'zod';
-import type { Failure, FromChrome, Method, Platform } from '../contracts/index.js';
+import type { Failure, FromChrome, Method, Platform, TabTakenDetail, TaskState } from '../contracts/index.js';
 
 export const nonEmptyString = z.string().trim().min(1).max(4096);
 export const safeTaskIdSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/, 'Invalid taskId');
 export const safeAliasSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/, 'Invalid alias');
+export const safeActorSchema = z.string().trim().regex(/^[A-Za-z0-9._:@-]{1,64}$/, 'Invalid actor identifier');
+export const safeReasonSchema = z.string().trim().regex(/^[A-Za-z0-9._: -]{1,128}$/, 'Invalid reason');
+
+export const TASK_STATES = [
+    'queued',
+    'running',
+    'paused',
+    'interrupted',
+    'completed',
+    'partial',
+    'failed',
+    'cancelled',
+] as const;
+
+export const taskStateSchema: z.ZodType<TaskState> = z.enum(TASK_STATES);
+
+export const TAB_TAKEN_DETAILS = [
+    'user_activated',
+    'tab_closed',
+    'tab_navigated',
+    'window_closed',
+    'page_refreshed',
+    'unknown',
+] as const;
+
+export const tabTakenDetailSchema: z.ZodType<TabTakenDetail> = z.enum(TAB_TAKEN_DETAILS);
 
 export const jiancaiStatusArgsSchema = z.object({}).strict();
 
@@ -12,6 +38,8 @@ export const downloadVideoArgsSchema = z.object({
     sourceRef: safeAliasSchema.optional(),
     expectedId: z.string().trim().min(1).max(64).optional(),
     output: safeAliasSchema.optional(),
+    agentId: safeActorSchema.optional(),
+    owner: safeActorSchema.optional(),
 }).strict().refine(
     data => Boolean(data.url) !== Boolean(data.sourceRef),
     { message: 'Provide exactly one of url or sourceRef' },
@@ -28,6 +56,8 @@ export const archiveExcelArgsSchema = z.object({
     rows: z.array(z.number().int().positive().max(1_000_000)).min(1).max(100_000).optional(),
     output: safeAliasSchema.optional(),
     dryRun: z.boolean().optional(),
+    agentId: safeActorSchema.optional(),
+    owner: safeActorSchema.optional(),
 }).strict();
 
 export const getTaskArgsSchema = z.object({
@@ -51,6 +81,19 @@ export const getReportArgsSchema = z.object({
     limit: z.number().int().positive().max(100).optional(),
 }).strict();
 
+export const listTasksArgsSchema = z.object({
+    limit: z.number().int().positive().max(100).optional(),
+    state: taskStateSchema.optional(),
+    agentId: safeActorSchema.optional(),
+}).strict();
+
+export const getQueueArgsSchema = z.object({}).strict();
+
+export const cancelTaskArgsSchema = z.object({
+    taskId: safeTaskIdSchema,
+    reason: safeReasonSchema.optional(),
+}).strict();
+
 export const emptyArgsSchema = z.object({}).strict();
 
 export const methodSchemas = {
@@ -61,6 +104,9 @@ export const methodSchemas = {
     resume_task: resumeTaskArgsSchema,
     retry_failed: retryFailedArgsSchema,
     get_report: getReportArgsSchema,
+    list_tasks: listTasksArgsSchema,
+    get_queue: getQueueArgsSchema,
+    cancel_task: cancelTaskArgsSchema,
     stop: emptyArgsSchema,
     pair: emptyArgsSchema,
     unpair: emptyArgsSchema,
@@ -76,6 +122,9 @@ export const ipcRequestSchema = z.object({
         'resume_task',
         'retry_failed',
         'get_report',
+        'list_tasks',
+        'get_queue',
+        'cancel_task',
         'stop',
         'pair',
         'unpair',
@@ -140,6 +189,7 @@ export const fromChromeSchema: z.ZodType<FromChrome> = z.discriminatedUnion('typ
         type: z.literal('error'),
         reason: failureSchema,
         retryAfter: z.number().nonnegative().max(86400).optional(),
+        detail: tabTakenDetailSchema.optional(),
     }).strict(),
     z.object({
         ...boundFields,

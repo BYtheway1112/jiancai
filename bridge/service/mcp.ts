@@ -6,14 +6,20 @@ import { call as ipcCall } from './client.js';
 import {
     ALLOWED_SHEETS,
     archiveExcelArgsSchema,
+    cancelTaskArgsSchema,
     downloadVideoArgsSchema,
+    getQueueArgsSchema,
     getReportArgsSchema,
     getTaskArgsSchema,
     jiancaiStatusArgsSchema,
+    listTasksArgsSchema,
     resumeTaskArgsSchema,
     retryFailedArgsSchema,
+    safeActorSchema,
     safeAliasSchema,
+    safeReasonSchema,
     safeTaskIdSchema,
+    taskStateSchema,
 } from './schemas.js';
 import { BridgeError, safeError, VERSION } from './security.js';
 
@@ -80,6 +86,8 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
             sourceRef: safeAliasSchema.optional(),
             expectedId: z.string().trim().min(1).max(64).optional(),
             output: safeAliasSchema.optional(),
+            agentId: safeActorSchema.optional(),
+            owner: safeActorSchema.optional(),
         },
         downloadVideoArgsSchema,
     );
@@ -93,6 +101,8 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
             rows: z.array(z.number().int().positive().max(1_000_000)).min(1).max(100_000).optional(),
             output: safeAliasSchema.optional(),
             dryRun: z.boolean().optional(),
+            agentId: safeActorSchema.optional(),
+            owner: safeActorSchema.optional(),
         },
         archiveExcelArgsSchema,
     );
@@ -136,6 +146,34 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
             limit: z.number().int().positive().max(100).optional(),
         },
         getReportArgsSchema,
+    );
+
+    register(
+        'list_tasks',
+        'List persisted tasks with optional state, agentId, and limit filters.',
+        {
+            limit: z.number().int().positive().max(100).optional(),
+            state: taskStateSchema.optional(),
+            agentId: safeActorSchema.optional(),
+        },
+        listTasksArgsSchema,
+    );
+
+    register(
+        'get_queue',
+        'Inspect active task, queued tasks, persistent browser resource lease, and WebSocket connection diagnostics.',
+        {},
+        getQueueArgsSchema,
+    );
+
+    register(
+        'cancel_task',
+        'Safely cancel a queued, running, paused, or interrupted task without corrupting active file writes.',
+        {
+            taskId: safeTaskIdSchema,
+            reason: safeReasonSchema.optional(),
+        },
+        cancelTaskArgsSchema,
     );
 
     return server;

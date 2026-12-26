@@ -5,7 +5,16 @@ import type { Archive, Config, Entry, Method, Platform, Row } from '../contracts
 import { PORT } from '../contracts/index.js';
 import type { FetchFn } from '../jobs/network.js';
 import { JobScheduler } from '../jobs/scheduler.js';
-import { computeDedupKey, defaultAdviceForReason, JobStore, type PlatformStates } from '../jobs/store.js';
+import {
+    BROWSER_RESOURCE,
+    computeDedupKey,
+    computePauseInfo,
+    defaultAdviceForReason,
+    JobStore,
+    type ExistingWorkMatch,
+    type PlatformStates,
+    type TaskState,
+} from '../jobs/store.js';
 import { IpcServer } from './ipc.js';
 import {
     BridgeError,
@@ -31,6 +40,7 @@ import {
     type PairingState,
 } from './security.js';
 import { ChromeBridgeServer } from './ws.js';
+import { sanitizedPageUrl } from '../archive/url.js';
 
 const PERMANENT_FAILURES = new Set<string>([
     'deleted',
@@ -44,6 +54,23 @@ const PERMANENT_FAILURES = new Set<string>([
 
 const DEFAULT_MIN_FREE_BYTES = 50 * 1024 * 1024;
 const LOCK_FRESH_GUARD_MS = 5_000;
+
+/**
+ * Recover a browser page from the persisted work identity without retaining
+ * signed query parameters or direct media URLs in the database.
+ */
+export function recoverablePageForEntry(platform: Platform, id?: string): string | undefined {
+    const page = sanitizedPageUrl(platform, id);
+    return page || undefined;
+}
+
+export function shouldRetryRecoveredSource(
+    status: Entry['status'],
+    reason: string | undefined,
+    filter: 'unfinished' | 'unverified' | 'failed' | undefined,
+): boolean {
+    return status === 'failed' && reason === 'need_source' && (filter === 'unfinished' || filter === 'failed');
+}
 
 export type DaemonOptions = {
     home?: string;
@@ -59,6 +86,7 @@ export type DaemonOptions = {
     maxRefreshRounds?: number;
     consecutiveDenialPauseThreshold?: number;
     revisionBatchInterval?: number;
+    leaseTtlMs?: number;
     onAfterCommit?: (taskId: string, idx: number, relativePath: string) => void | Promise<void>;
 };
 
@@ -273,6 +301,20 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
 
         const wsPort = await chrome.listen();
 
+        // Clear any stale browser leases from prior daemon runs and reconcile WS diagnostics.
+        store.clearLeasesOnStartup();
+        store.reconcileWsDiagnosticsOnStartup();
+
+        chrome.on('connected', (info: { extensionId: string; version: string; connectedAt?: string }) => {
+            store?.recordWsConnected(info);
+        });
+        chrome.on('disconnected', (info?: { reason?: string; disconnectedAt?: string }) => {
+            store?.recordWsDisconnected({
+                reason: info?.reason ?? 'disconnected',
+                disconnectedAt: info?.disconnectedAt,
+            });
+        });
+
         const scheduler = new JobScheduler({
             store,
             chrome,
@@ -284,6 +326,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
             maxRefreshRounds: options.maxRefreshRounds,
             consecutiveDenialPauseThreshold: options.consecutiveDenialPauseThreshold,
             revisionBatchInterval: options.revisionBatchInterval,
+            leaseTtlMs: options.leaseTtlMs,
             onAfterCommit: options.onAfterCommit,
         });
 
@@ -404,7 +447,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
             taskId: string,
             config: Config,
             archive: Archive,
-        ): Promise<{ missingSource: boolean }> => {
+        ): Promise<{ missingSource: boolean; recoveredSource: boolean }> => {
             const task = store!.getTask(taskId);
             if (!task) throw new BridgeError('task_not_found', `Task "${taskId}" does not exist`);
 
@@ -414,6 +457,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
             await scheduler.reconcileTask(taskId);
 
             let missingSource = false;
+            let recoveredSource = false;
             if (task.kind === 'archive_excel') {
                 if (!task.inputPath || !task.inputSha256) {
                     throw new BridgeError('need_source', 'Task is missing original input file metadata');
@@ -441,8 +485,22 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                         const existingItem = store!.getItem(taskId, 0);
                         const row = parseSourceStrict(archive, raw, existingItem?.entry.id);
                         scheduler.setTransientSources(taskId, [row]);
+                        recoveredSource = true;
                     } else {
-                        missingSource = true;
+                        const existingItem = store!.getItem(taskId, 0);
+                        // Douyin IDs are self-contained page URLs. Xiaohongshu may
+                        // require xsec_token, so keep requiring a registered source
+                        // or a fresh URL for that platform instead of guessing.
+                        const recoveredPage = existingItem?.entry.platform === 'dy'
+                            ? recoverablePageForEntry('dy', existingItem.entry.id)
+                            : undefined;
+                        if (recoveredPage && existingItem) {
+                            const row = parseSourceStrict(archive, recoveredPage, existingItem.entry.id);
+                            scheduler.setTransientSources(taskId, [row]);
+                            recoveredSource = true;
+                        } else {
+                            missingSource = true;
+                        }
                     }
                 }
             }
@@ -468,7 +526,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
             }
 
             const remaining = store!.getItems(taskId).some(i => !['downloaded','reused','skipped'].includes(i.entry.status));
-            return { missingSource: missingSource && remaining };
+            return { missingSource: missingSource && remaining, recoveredSource };
         };
 
         const computePreservedPlatformStatesOnResume = (
@@ -493,6 +551,35 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
             return { nextStates, activeRateLimitedPlatforms };
         };
 
+        const findValidExistingWork = async (
+            platform: Platform,
+            workId: string,
+            archive: Archive,
+            excludeTaskId?: string,
+        ): Promise<ExistingWorkMatch | undefined> => {
+            const candidates = store!.findExistingWorkCandidates(platform, workId, excludeTaskId);
+            for (const cand of candidates) {
+                const st = cand.item.entry.status;
+                if (st === 'downloaded' || st === 'reused') {
+                    if (!(await archive.reusable(cand.task.outputDir, cand.item.entry))) {
+                        continue;
+                    }
+                }
+                return cand;
+            }
+            return undefined;
+        };
+
+        const formatExistingItem = (match: ExistingWorkMatch) => ({
+            taskId: match.task.taskId,
+            idx: match.item.idx,
+            platform: match.item.entry.platform,
+            ...(match.item.entry.id ? { id: match.item.entry.id } : {}),
+            key: match.item.entry.key,
+            status: match.item.entry.status,
+            ...(match.item.entry.relativePath ? { relativePath: match.item.entry.relativePath } : {}),
+        });
+
         const handleMethod = async (method: Method, args: Record<string, unknown>): Promise<unknown> => {
             switch (method) {
                 case 'jiancai_status': {
@@ -510,6 +597,8 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                         storage[alias] = { path: dir, freeBytes: info.freeBytes, writable: info.writable };
                     }
                     const recent = store!.listRecentTasks(5);
+                    const wsDiag = store!.getWsDiagnostics();
+                    const lease = store!.getLease(BROWSER_RESOURCE);
                     const platformStatus: Record<Platform, 'available' | 'paused' | 'unknown'> = {
                         xhs: chrome!.connected ? 'available' : 'unknown',
                         dy: chrome!.connected ? 'available' : 'unknown',
@@ -537,16 +626,41 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                             paired: Boolean(pairing),
                             ...chrome!.extensionInfo,
                             ...(pairing?.extensionId && !chrome!.connected ? { extensionId: pairing.extensionId } : {}),
+                            reconnectCount: wsDiag.reconnectCount,
+                            lastConnectedAt: wsDiag.lastConnectedAt,
+                            lastDisconnectedAt: wsDiag.lastDisconnectedAt,
+                            lastDisconnectReason: wsDiag.lastDisconnectReason,
                         },
+                        browserLease: lease
+                            ? {
+                                resource: lease.resource,
+                                locked: true,
+                                holderTaskId: lease.taskId,
+                                ...(lease.agentId ? { holderAgentId: lease.agentId } : {}),
+                                acquiredAt: lease.acquiredAt,
+                                heartbeatAt: lease.heartbeatAt,
+                                expiresAt: lease.expiresAt,
+                            }
+                            : {
+                                resource: BROWSER_RESOURCE,
+                                locked: false,
+                            },
                         dependencies: tools,
                         storage,
                         platforms: platformStatus,
-                        recentTasks: recent.map(t => ({
-                            taskId: t.taskId,
-                            state: t.state,
-                            totalRows: store!.getItems(t.taskId).length,
-                            updatedAt: t.updatedAt,
-                        })),
+                        recentTasks: recent.map(t => {
+                            const items = store!.getItems(t.taskId);
+                            const pause = computePauseInfo(t, items);
+                            return {
+                                taskId: t.taskId,
+                                state: t.state,
+                                totalRows: items.length,
+                                ...(t.agentId ? { agentId: t.agentId } : {}),
+                                ...(t.owner ? { owner: t.owner } : {}),
+                                ...(pause.pauseReason ? { pauseReason: pause.pauseReason } : {}),
+                                updatedAt: t.updatedAt,
+                            };
+                        }),
                     };
                 }
 
@@ -584,11 +698,13 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                     const sourceRef = typeof args.sourceRef === 'string' ? args.sourceRef : undefined;
                     const expectedId = typeof args.expectedId === 'string' ? args.expectedId : undefined;
                     const outputAlias = typeof args.output === 'string' ? args.output : undefined;
+                    const agentId = typeof args.agentId === 'string' ? args.agentId : undefined;
+                    const owner = typeof args.owner === 'string' ? args.owner : undefined;
 
                     return withSubmitLock(async () => {
                         const config = await getConfig();
                         const archive = await getArchive();
-                        const { alias, dir: aliasRoot } = await resolveOutputDir(outputAlias, config, { create: true });
+                        const { alias, dir: aliasRoot } = await resolveOutputDir(outputAlias, config, { create: false });
 
                         const rawSource = sourceRef ? resolveSourceRef(sourceRef, config) : url!;
                         const row = parseSourceStrict(archive, rawSource, expectedId);
@@ -601,6 +717,66 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                             sourceRef: sourceRef ?? null,
                             outputAliasRoot: aliasRoot,
                         });
+
+                        // 1. Preserve existing full-task dedupKey behavior first (including need_source recovery)
+                        const existingExact = store!.getTaskByDedupKey(dedupKey);
+                        if (existingExact) {
+                            const { task, totalRows } = existingExact;
+                            if (task.state !== 'completed' && task.state !== 'running' && task.state !== 'queued' && task.state !== 'cancelled') {
+                                scheduler.setTransientSources(task.taskId, [row]);
+                                const entry = store!.getItem(task.taskId, 0)?.entry;
+                                if (entry?.status === 'failed' && entry.reason === 'need_source' && entry.key === row.key) {
+                                    const { nextStates, activeRateLimitedPlatforms } =
+                                        computePreservedPlatformStatesOnResume(task.taskId, task.platformStates);
+                                    const cooling = activeRateLimitedPlatforms.has(row.platform);
+                                    store!.updateItem(task.taskId, 0, {
+                                        status: cooling ? 'waiting' : 'pending',
+                                        reason: cooling ? 'rate_limit' : null,
+                                        reasonDetail: null,
+                                        stage: null,
+                                        advice: null,
+                                        rounds: 0,
+                                    });
+                                    task.state = cooling ? 'paused' : 'queued';
+                                    store!.updateTaskState(task.taskId, task.state, {
+                                        bumpRevision: true, platformStates: nextStates,
+                                    });
+                                    if (!cooling) scheduler.enqueue(task.taskId);
+                                }
+                            }
+                            return {
+                                taskId: task.taskId,
+                                state: task.state,
+                                totalRows,
+                                outputDir: task.outputDir,
+                                duplicate: true,
+                                dedupReason: 'dedup_key',
+                                ...(task.agentId ? { agentId: task.agentId } : {}),
+                                ...(task.owner ? { owner: task.owner } : {}),
+                            };
+                        }
+
+                        // 2. Cross-task idempotency on same (platform, workId) across agents/outputs/tasks
+                        if (row.id && isReusableWorkKey(row)) {
+                            const existingWork = await findValidExistingWork(row.platform, row.id, archive);
+                            if (existingWork) {
+                                return {
+                                    taskId: existingWork.task.taskId,
+                                    state: existingWork.task.state,
+                                    totalRows: existingWork.totalRows,
+                                    outputDir: existingWork.task.outputDir,
+                                    duplicate: true,
+                                    dedupReason: 'work_id',
+                                    ...(existingWork.task.agentId ? { agentId: existingWork.task.agentId } : {}),
+                                    ...(existingWork.task.owner ? { owner: existingWork.task.owner } : {}),
+                                    existingItem: formatExistingItem(existingWork),
+                                };
+                            }
+                        }
+
+                        // Ensure output directory exists only when actually creating a new task
+                        await resolveOutputDir(outputAlias, config, { create: true });
+
                         // Isolate each distinct single download in its own stable subdirectory under aliasRoot!
                         const taskOutputDir = computeSingleTaskDir(aliasRoot, row.key, dedupKey);
 
@@ -617,34 +793,14 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                             outputAliasRoot: aliasRoot,
                             outputDir: taskOutputDir,
                             dedupKey,
+                            agentId,
+                            owner,
                             rows: [row],
                         });
 
                         if (!duplicate) {
                             scheduler.setTransientSources(task.taskId, [row]);
                             scheduler.enqueue(task.taskId);
-                        } else if (task.state !== 'completed' && task.state !== 'running' && task.state !== 'queued') {
-                            // A raw single URL lives only in memory. Re-submission can restore
-                            // a lost source, but must not restart unrelated or permanent failures.
-                            scheduler.setTransientSources(task.taskId, [row]);
-                            const entry = store!.getItem(task.taskId, 0)?.entry;
-                            if (entry?.status === 'failed' && entry.reason === 'need_source' && entry.key === row.key) {
-                                const { nextStates, activeRateLimitedPlatforms } =
-                                    computePreservedPlatformStatesOnResume(task.taskId, task.platformStates);
-                                const cooling = activeRateLimitedPlatforms.has(row.platform);
-                                store!.updateItem(task.taskId, 0, {
-                                    status: cooling ? 'waiting' : 'pending',
-                                    reason: cooling ? 'rate_limit' : null,
-                                    stage: null,
-                                    advice: null,
-                                    rounds: 0,
-                                });
-                                task.state = cooling ? 'paused' : 'queued';
-                                store!.updateTaskState(task.taskId, task.state, {
-                                    bumpRevision: true, platformStates: nextStates,
-                                });
-                                if (!cooling) scheduler.enqueue(task.taskId);
-                            }
                         }
 
                         return {
@@ -652,6 +808,8 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                             state: task.state,
                             totalRows,
                             outputDir: task.outputDir,
+                            ...(task.agentId ? { agentId: task.agentId } : {}),
+                            ...(task.owner ? { owner: task.owner } : {}),
                             ...(duplicate ? { duplicate: true } : {}),
                         };
                     });
@@ -665,6 +823,8 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                     );
                     const outputAlias = typeof args.output === 'string' ? args.output : undefined;
                     const dryRun = Boolean(args.dryRun);
+                    const agentId = typeof args.agentId === 'string' ? args.agentId : undefined;
+                    const owner = typeof args.owner === 'string' ? args.owner : undefined;
 
                     const config = await getConfig();
                     const archive = await getArchive();
@@ -699,6 +859,81 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                             outputDir: dir,
                         });
 
+                        // 1. Check exact dedupKey first
+                        const existingExact = store!.getTaskByDedupKey(dedupKey);
+                        if (existingExact) {
+                            const { task, totalRows } = existingExact;
+                            if (!scheduler.hasTransientSources(task.taskId)) {
+                                scheduler.setTransientSources(task.taskId, rows);
+                            }
+                            return {
+                                taskId: task.taskId,
+                                state: task.state,
+                                totalRows,
+                                duplicate: true,
+                                dedupReason: 'dedup_key',
+                                ...(task.agentId ? { agentId: task.agentId } : {}),
+                                ...(task.owner ? { owner: task.owner } : {}),
+                                preflight: {
+                                    uniqueWorks: preflight.uniqueWorks,
+                                    reusableCandidates: preflight.reusableCandidates,
+                                    missingSource: preflight.missingSource,
+                                    conflicts: preflight.conflicts,
+                                    warnings: preflight.warnings,
+                                },
+                            };
+                        }
+
+                        // 2. Preserve output directory conflict rules BEFORE cross-task work_id dedup for archive_excel
+                        store!.assertOutputAliasAvailable({
+                            kind: 'archive_excel',
+                            outputAlias: alias,
+                            outputAliasRoot: dir,
+                            outputDir: dir,
+                        });
+
+                        // 3. Cross-task idempotency when all valid ID-bearing rows belong to the same existing active/archived task
+                        if (rows.length > 0 && rows.every(r => !r.error && r.id && isReusableWorkKey(r))) {
+                            const matchedList: ExistingWorkMatch[] = [];
+                            let singleTaskId: string | null = null;
+                            let allMatchedSameTask = true;
+                            for (const r of rows) {
+                                const m = await findValidExistingWork(r.platform, r.id!, archive);
+                                if (!m) {
+                                    allMatchedSameTask = false;
+                                    break;
+                                }
+                                if (singleTaskId === null) singleTaskId = m.task.taskId;
+                                else if (singleTaskId !== m.task.taskId) {
+                                    allMatchedSameTask = false;
+                                    break;
+                                }
+                                matchedList.push(m);
+                            }
+                            if (allMatchedSameTask && matchedList.length > 0) {
+                                const existingTask = matchedList[0].task;
+                                return {
+                                    taskId: existingTask.taskId,
+                                    state: existingTask.state,
+                                    totalRows: matchedList[0].totalRows,
+                                    duplicate: true,
+                                    dedupReason: 'work_id',
+                                    ...(existingTask.agentId ? { agentId: existingTask.agentId } : {}),
+                                    ...(existingTask.owner ? { owner: existingTask.owner } : {}),
+                                    ...(matchedList.length === 1
+                                        ? { existingItem: formatExistingItem(matchedList[0]) }
+                                        : { existingItems: matchedList.slice(0, 20).map(formatExistingItem) }),
+                                    preflight: {
+                                        uniqueWorks: preflight.uniqueWorks,
+                                        reusableCandidates: preflight.reusableCandidates,
+                                        missingSource: preflight.missingSource,
+                                        conflicts: preflight.conflicts,
+                                        warnings: preflight.warnings,
+                                    },
+                                };
+                            }
+                        }
+
                         const { task, duplicate, totalRows } = store!.createTaskOrGetDuplicate({
                             kind: 'archive_excel',
                             inputPath: resolvedInput,
@@ -708,6 +943,8 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                             outputAliasRoot: dir,
                             outputDir: dir,
                             dedupKey,
+                            agentId,
+                            owner,
                             rows,
                         });
 
@@ -722,6 +959,8 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                             taskId: task.taskId,
                             state: task.state,
                             totalRows,
+                            ...(task.agentId ? { agentId: task.agentId } : {}),
+                            ...(task.owner ? { owner: task.owner } : {}),
                             ...(duplicate ? { duplicate: true } : {}),
                             preflight: {
                                 uniqueWorks: preflight.uniqueWorks,
@@ -755,11 +994,14 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                         const archive = await getArchive();
                         const task = store!.getTask(taskId);
                         if (!task) throw new BridgeError('task_not_found', `Task "${taskId}" does not exist`);
+                        if (task.state === 'cancelled') {
+                            throw new BridgeError('task_cancelled', `Task "${taskId}" was cancelled and cannot be resumed`);
+                        }
                         if (task.state === 'running' || task.state === 'queued') {
                             throw new BridgeError('task_active', `Task "${taskId}" is already ${task.state}`);
                         }
 
-                        const { missingSource } = await reloadTaskSourcesAndVerifyExisting(taskId, config, archive);
+                        const { missingSource, recoveredSource } = await reloadTaskSourcesAndVerifyExisting(taskId, config, archive);
                         const { nextStates, activeRateLimitedPlatforms } = computePreservedPlatformStatesOnResume(
                             taskId,
                             task.platformStates,
@@ -779,6 +1021,18 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                                     stage: 'resolve',
                                     advice: defaultAdviceForReason('need_source'),
                                 });
+                                continue;
+                            }
+
+                            if (recoveredSource && shouldRetryRecoveredSource(st, item.entry.reason, filter)) {
+                                store!.updateItem(taskId, item.idx, {
+                                    status: 'pending',
+                                    reason: null,
+                                    stage: null,
+                                    advice: null,
+                                    rounds: 0,
+                                });
+                                queuedAny = true;
                                 continue;
                             }
 
@@ -816,6 +1070,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                                     store!.updateItem(taskId, item.idx, {
                                         status: 'pending',
                                         reason: null,
+                                        reasonDetail: null,
                                         stage: null,
                                         advice: null,
                                     });
@@ -874,11 +1129,14 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                         const archive = await getArchive();
                         const task = store!.getTask(taskId);
                         if (!task) throw new BridgeError('task_not_found', `Task "${taskId}" does not exist`);
+                        if (task.state === 'cancelled') {
+                            throw new BridgeError('task_cancelled', `Task "${taskId}" was cancelled and cannot be retried`);
+                        }
                         if (task.state === 'running' || task.state === 'queued') {
                             throw new BridgeError('task_active', `Task "${taskId}" is already ${task.state}`);
                         }
 
-                        const { missingSource } = await reloadTaskSourcesAndVerifyExisting(taskId, config, archive);
+                        const { missingSource, recoveredSource } = await reloadTaskSourcesAndVerifyExisting(taskId, config, archive);
                         const { nextStates, activeRateLimitedPlatforms } = computePreservedPlatformStatesOnResume(
                             taskId,
                             task.platformStates,
@@ -900,7 +1158,8 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                             if (isPlatformCooldown) continue;
                             if (item.entry.status === 'pending') {
                                 queuedAny = true;
-                            } else if (item.entry.status === 'failed' && !PERMANENT_FAILURES.has(item.entry.reason ?? '')) {
+                            } else if (item.entry.status === 'failed' &&
+                                ((recoveredSource && item.entry.reason === 'need_source') || !PERMANENT_FAILURES.has(item.entry.reason ?? ''))) {
                                 store!.updateItem(taskId, item.idx, {
                                     status: 'pending',
                                     reason: null,
@@ -938,6 +1197,80 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                     const offset = typeof args.offset === 'number' ? args.offset : 0;
                     const limit = typeof args.limit === 'number' ? args.limit : args.offset === undefined ? 0 : 20;
                     return store!.buildReportPage(taskId, offset, limit);
+                }
+
+                case 'list_tasks': {
+                    const limit = typeof args.limit === 'number' ? args.limit : 20;
+                    const state = typeof args.state === 'string' ? (args.state as TaskState) : undefined;
+                    const agentId = typeof args.agentId === 'string' ? args.agentId : undefined;
+                    const listed = store!.listTasks({ limit, state, agentId });
+                    return {
+                        tasks: listed.tasks,
+                        total: listed.total,
+                        limit: listed.limit,
+                        filters: {
+                            ...(state ? { state } : {}),
+                            ...(agentId ? { agentId } : {}),
+                        },
+                    };
+                }
+
+                case 'get_queue': {
+                    const snap = scheduler.getQueueSnapshot();
+                    const activeTask = snap.activeTaskId ? (store!.buildQueueTaskView(snap.activeTaskId) ?? null) : null;
+                    const queuedIds = new Set<string>(snap.queuedTaskIds);
+                    for (const t of store!.listTasksByStates(['queued'])) {
+                        if (t.taskId !== snap.activeTaskId) queuedIds.add(t.taskId);
+                    }
+                    const queuedTasks = [...queuedIds]
+                        .map(id => store!.buildQueueTaskView(id))
+                        .filter((v): v is NonNullable<typeof v> => Boolean(v));
+                    const pausedCount = store!.listTasksByStates(['paused']).length;
+                    const interruptedCount = store!.listTasksByStates(['interrupted']).length;
+                    const lease = store!.getLease(BROWSER_RESOURCE);
+                    const wsDiag = store!.getWsDiagnostics();
+
+                    return {
+                        activeTask,
+                        queuedTasks,
+                        counts: {
+                            active: activeTask ? 1 : 0,
+                            queued: queuedTasks.length,
+                            paused: pausedCount,
+                            interrupted: interruptedCount,
+                        },
+                        browserLease: lease
+                            ? {
+                                resource: lease.resource,
+                                locked: true,
+                                holderTaskId: lease.taskId,
+                                ...(lease.agentId ? { holderAgentId: lease.agentId } : {}),
+                                acquiredAt: lease.acquiredAt,
+                                heartbeatAt: lease.heartbeatAt,
+                                expiresAt: lease.expiresAt,
+                            }
+                            : {
+                                resource: BROWSER_RESOURCE,
+                                locked: false,
+                            },
+                        connection: {
+                            paired: Boolean(pairing),
+                            ...chrome!.extensionInfo,
+                            ...(pairing?.extensionId && !chrome!.connected ? { extensionId: pairing.extensionId } : {}),
+                            reconnectCount: wsDiag.reconnectCount,
+                            lastConnectedAt: wsDiag.lastConnectedAt,
+                            lastDisconnectedAt: wsDiag.lastDisconnectedAt,
+                            lastDisconnectReason: wsDiag.lastDisconnectReason,
+                        },
+                    };
+                }
+
+                case 'cancel_task': {
+                    const taskId = String(args.taskId);
+                    const reason = typeof args.reason === 'string' ? args.reason : undefined;
+                    return withSubmitLock(async () => {
+                        return scheduler.cancelTask(taskId, reason);
+                    });
                 }
             }
         };

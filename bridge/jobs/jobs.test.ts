@@ -13,6 +13,7 @@ import { call } from '../service/client.js';
 import { createDaemon } from '../service/daemon.js';
 import { computeHmacProof, generateNonce } from '../service/security.js';
 import { downloadDirectToPart, resolveShortLink, type FetchFn } from './network.js';
+import { computeDedupKey, JobStore } from './store.js';
 
 const execFileAsync = promisify(execFile);
 const EXT_ID = 'cccccccccccccccccccccccccccccccc';
@@ -194,7 +195,7 @@ async function attachMockChrome(
         ws.once('error', reject);
     });
     const clientNonce = generateNonce();
-    ws.send(JSON.stringify({ type: 'hello', nonce: clientNonce, version: '0.4.0' }));
+    ws.send(JSON.stringify({ type: 'hello', nonce: clientNonce, version: '0.4.1' }));
     const challenge = await new Promise<{ nonce: string }>((resolve) => {
         ws.once('message', d => resolve(JSON.parse(d.toString())));
     });
@@ -1495,5 +1496,626 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
             await d?.stop();
             await dRestart?.stop();
         }
+    });
+
+    it('phase 1 coordination: legacy calls, actor persistence, cross-task work idempotency, browser lease recovery, WS diagnostics persistence, tab_taken detail, list_tasks/get_queue, and safe cancel_task', async () => {
+        const coordDir = path.join(tmpRoot, 'case-phase1-coord');
+        const home = path.join(coordDir, 'home');
+        const inputs = path.join(coordDir, 'inputs');
+        const outDefault = path.join(coordDir, 'out-default');
+        const outB = path.join(coordDir, 'out-b');
+        const outExcel = path.join(coordDir, 'out-excel');
+        const outMixed = path.join(coordDir, 'out-mixed');
+        const outCancel = path.join(coordDir, 'out-cancel');
+        const outTab = path.join(coordDir, 'out-tab');
+        for (const dir of [home, inputs, outDefault, outB, outExcel, outMixed, outCancel, outTab]) {
+            await fsp.mkdir(dir, { recursive: true });
+        }
+
+        const excelSingle = path.join(inputs, 'excel_single.xlsx');
+        const excelMixed = path.join(inputs, 'excel_mixed.xlsx');
+        const excelCancel = path.join(inputs, 'excel_cancel.xlsx');
+        const excelTab = path.join(inputs, 'excel_tab.xlsx');
+        await fsp.writeFile(excelSingle, 'excel-single');
+        await fsp.writeFile(excelMixed, 'excel-mixed');
+        await fsp.writeFile(excelCancel, 'excel-cancel');
+        await fsp.writeFile(excelTab, 'excel-tab');
+
+        const cfg: Config = {
+            inputs: [inputs],
+            outputs: {
+                default: outDefault,
+                out_b: outB,
+                excel_a: outExcel,
+                excel_mixed: outMixed,
+                cancel_out: outCancel,
+                tab_out: outTab,
+            },
+            sources: {
+                shared_dy_ref: 'https://www.douyin.com/video/7200000000000001001?sign=SECRET_SRC_REF',
+            },
+            port: 0,
+        };
+        await fsp.writeFile(path.join(home, 'config.json'), JSON.stringify(cfg));
+
+        const rowsByFile = new Map<string, Row[]>([
+            [await fsp.realpath(excelSingle), [
+                {
+                    platform: 'xhs', sheet: '小红书视频', row: 2,
+                    id: '660000000000000000001002', key: 'xiaohongshu:660000000000000000001002',
+                    title: 'ExcelWork', author: 'AuthorX',
+                    direct: 'https://sns-video-bd.xhscdn.com/excel-work.mp4?token=SECRET_EXCEL',
+                },
+            ]],
+            [await fsp.realpath(excelMixed), [
+                {
+                    platform: 'dy', sheet: '抖音视频', row: 2,
+                    id: '7200000000000001001', key: 'douyin:7200000000000001001',
+                    title: 'DupOfSingle', author: 'A',
+                    direct: 'https://v3-web.douyinvod.com/work-1001.mp4?sign=SECRET_DUP',
+                },
+                {
+                    platform: 'dy', sheet: '抖音视频', row: 3,
+                    id: '7200000000000001003', key: 'douyin:7200000000000001003',
+                    title: 'BrandNewWork', author: 'B',
+                    direct: 'https://v3-web.douyinvod.com/work-1003.mp4?sign=SECRET_NEW',
+                },
+            ]],
+            [await fsp.realpath(excelCancel), [
+                {
+                    platform: 'dy', sheet: '抖音视频', row: 2,
+                    id: '7200000000000002001', key: 'douyin:7200000000000002001',
+                    title: 'SlowFirstItem', author: 'A',
+                    direct: 'https://v3-web.douyinvod.com/slow-item-1.mp4',
+                },
+                {
+                    platform: 'dy', sheet: '抖音视频', row: 3,
+                    id: '7200000000000002002', key: 'douyin:7200000000000002002',
+                    title: 'SecondItemShouldNotStart', author: 'A',
+                    direct: 'https://v3-web.douyinvod.com/slow-item-2.mp4',
+                },
+            ]],
+            [await fsp.realpath(excelTab), [
+                {
+                    platform: 'xhs', sheet: '小红书视频', row: 2,
+                    id: '660000000000000000003001', key: 'xiaohongshu:660000000000000000003001',
+                    title: 'TabTakenWork', author: 'T',
+                    page: 'https://www.xiaohongshu.com/explore/660000000000000000003001?xsec_token=SECRET_TAB',
+                },
+            ]],
+        ]);
+
+        const baseArchive = createTestArchive({ rowsByFile });
+        const customArchive: Archive = {
+            ...baseArchive,
+            parseSource(text: string, expectedId?: string): Row {
+                const r = baseArchive.parseSource(text, expectedId);
+                if (r.id === '7200000000000001000') {
+                    r.direct = 'https://v3-web.douyinvod.com/legacy-1000.mp4';
+                } else if (r.id === '7200000000000001001') {
+                    r.direct = 'https://v3-web.douyinvod.com/work-1001.mp4';
+                } else if (r.id === '7200000000000002002') {
+                    r.direct = 'https://v3-web.douyinvod.com/work-2002-resub.mp4';
+                }
+                return r;
+            },
+        };
+
+        let downloadHitsByUrl = new Map<string, number>();
+        let slowItemStartedResolve!: () => void;
+        const slowItemStarted = new Promise<void>(r => { slowItemStartedResolve = r; });
+        let releaseSlowItem!: () => void;
+        const slowItemGate = new Promise<void>(r => { releaseSlowItem = r; });
+
+        const fetchFn: FetchFn = async (u) => {
+            const urlKey = String(u).split('?')[0];
+            downloadHitsByUrl.set(urlKey, (downloadHitsByUrl.get(urlKey) ?? 0) + 1);
+            if (urlKey.includes('slow-item-1.mp4')) {
+                slowItemStartedResolve();
+                await slowItemGate;
+                return new Response(realMp4A, { status: 200, headers: { 'content-length': String(realMp4A.length) } });
+            }
+            const buf = urlKey.includes('work-1003') ? realMp4B : urlKey.includes('excel-work') ? realMp4C : realMp4A;
+            return new Response(buf, { status: 200, headers: { 'content-length': String(buf.length) } });
+        };
+
+        let d1: Awaited<ReturnType<typeof createDaemon>> | null = null;
+        let d2: Awaited<ReturnType<typeof createDaemon>> | null = null;
+        let ws1: WebSocket | null = null;
+        let ws2: WebSocket | null = null;
+
+        try {
+            d1 = await createDaemon({ home, port: 0, archive: customArchive, fetchFn, backoffBaseMs: 5 });
+
+            // 1. Legacy download_video call WITHOUT agentId/owner still succeeds
+            const legacySub = await call('download_video', {
+                url: 'https://www.douyin.com/video/7200000000000001000',
+            }, { home });
+            assert.equal(legacySub.agentId, undefined);
+            assert.equal(legacySub.owner, undefined);
+            let legacySum = await call('get_task', { taskId: legacySub.taskId }, { home });
+            for (let i = 0; i < 20 && (legacySum.state === 'queued' || legacySum.state === 'running'); i++) {
+                legacySum = await call('get_task', { taskId: legacySub.taskId, sinceRevision: legacySum.revision, waitMs: 500 }, { home });
+            }
+            assert.equal(legacySum.state, 'completed');
+
+            // 2. Multi-agent concurrent & cross-output same-(platform, work_id) submission returns existing task/item with zero duplicate download!
+            const [a1, a2] = await Promise.all([
+                call('download_video', {
+                    url: 'https://www.douyin.com/video/7200000000000001001?foo=agentA_token',
+                    output: 'default',
+                    agentId: 'agent-alpha',
+                    owner: 'studio:director',
+                }, { home }),
+                call('download_video', {
+                    sourceRef: 'shared_dy_ref',
+                    output: 'out_b',
+                    agentId: 'agent-beta',
+                    owner: 'studio:editor',
+                }, { home }),
+            ]);
+            assert.equal(a1.taskId, a2.taskId);
+            assert.equal(Boolean(a1.duplicate) !== Boolean(a2.duplicate), true);
+            const dupResp = a1.duplicate ? a1 : a2;
+            assert.equal(dupResp.dedupReason, 'work_id');
+            assert.equal(dupResp.existingItem.id, '7200000000000001001');
+            assert.equal(dupResp.existingItem.platform, 'dy');
+            assert.equal(JSON.stringify(dupResp).includes('SECRET_SRC_REF'), false);
+            assert.equal(JSON.stringify(dupResp).includes('agentA_token'), false);
+
+            let work1Sum = await call('get_task', { taskId: a1.taskId }, { home });
+            for (let i = 0; i < 20 && (work1Sum.state === 'queued' || work1Sum.state === 'running'); i++) {
+                work1Sum = await call('get_task', { taskId: a1.taskId, sinceRevision: work1Sum.revision, waitMs: 500 }, { home });
+            }
+            assert.equal(work1Sum.state, 'completed');
+            assert.equal(downloadHitsByUrl.get('https://v3-web.douyinvod.com/work-1001.mp4'), 1);
+
+            // Agent C submits archive_excel with [existing 1001, brand-new 1003] -> 1001 skipped as duplicate_work, ONLY 1003 downloaded!
+            const mixedSub = await call('archive_excel', {
+                input: 'excel_mixed.xlsx',
+                output: 'excel_mixed',
+                agentId: 'agent-gamma',
+                owner: 'team:ingest',
+            }, { home });
+            assert.equal(mixedSub.agentId, 'agent-gamma');
+            assert.equal(mixedSub.owner, 'team:ingest');
+            let mixedSum = await call('get_task', { taskId: mixedSub.taskId }, { home });
+            for (let i = 0; i < 20 && (mixedSum.state === 'queued' || mixedSum.state === 'running'); i++) {
+                mixedSum = await call('get_task', { taskId: mixedSub.taskId, sinceRevision: mixedSum.revision, waitMs: 500 }, { home });
+            }
+            assert.equal(mixedSum.state, 'completed');
+            assert.equal(mixedSum.counts.skipped, 1);
+            assert.equal(mixedSum.counts.downloaded, 1);
+            assert.equal(d1.store.getItem(mixedSub.taskId, 0)!.entry.reason, 'duplicate_work');
+            assert.equal(downloadHitsByUrl.get('https://v3-web.douyinvod.com/work-1001.mp4'), 1); // Still only 1 hit!
+            assert.equal(downloadHitsByUrl.get('https://v3-web.douyinvod.com/work-1003.mp4'), 1);
+
+            // Agent A archives excel_single (work 1002); Agent B calls download_video for work 1002 -> returns Agent A's Excel task & existingItem!
+            const excelSub = await call('archive_excel', {
+                input: 'excel_single.xlsx',
+                output: 'excel_a',
+                agentId: 'agent-alpha',
+                owner: 'studio:director',
+            }, { home });
+            let excelSum = await call('get_task', { taskId: excelSub.taskId }, { home });
+            for (let i = 0; i < 20 && (excelSum.state === 'queued' || excelSum.state === 'running'); i++) {
+                excelSum = await call('get_task', { taskId: excelSub.taskId, sinceRevision: excelSum.revision, waitMs: 500 }, { home });
+            }
+            assert.equal(excelSum.state, 'completed');
+
+            const crossDup = await call('download_video', {
+                url: 'https://www.xiaohongshu.com/explore/660000000000000000001002?xsec_token=SECRET_XHS_DUP',
+                output: 'out_b',
+                agentId: 'agent-beta',
+            }, { home });
+            assert.equal(crossDup.duplicate, true);
+            assert.equal(crossDup.dedupReason, 'work_id');
+            assert.equal(crossDup.taskId, excelSub.taskId);
+            assert.equal(crossDup.existingItem.id, '660000000000000000001002');
+            assert.equal(crossDup.existingItem.status, 'downloaded');
+            assert.equal(JSON.stringify(crossDup).includes('SECRET_XHS_DUP'), false);
+
+            // 3. Persistent browser resource lease exclusivity & observability + tab_taken detail
+            const pair = await call('pair', {}, { home });
+            let resolveGate!: () => void;
+            const holdResolve = new Promise<void>(r => { resolveGate = r; });
+            let resolveEnteredResolve!: () => void;
+            const resolveEntered = new Promise<void>(r => { resolveEnteredResolve = r; });
+
+            ws1 = await attachMockChrome(d1.wsPort, pair.secret, (msg, sock) => {
+                resolveEnteredResolve();
+                void holdResolve.then(() => {
+                    sock.send(JSON.stringify({
+                        type: 'error',
+                        requestId: msg.requestId, taskId: msg.taskId, platform: msg.platform,
+                        expectedId: msg.expectedId, generation: msg.generation, tabId: 55,
+                        reason: 'tab_taken',
+                        detail: 'tab_closed',
+                    }));
+                });
+            });
+
+            const tabSub = await call('archive_excel', {
+                input: 'excel_tab.xlsx',
+                output: 'tab_out',
+                agentId: 'agent-tab',
+                owner: 'qa:user',
+            }, { home });
+
+            await resolveEntered;
+            // While Chrome resolve is in flight, browserLease MUST be locked in SQLite and visible in get_queue!
+            const busyQueue = await call('get_queue', {}, { home });
+            assert.equal(busyQueue.activeTask?.taskId, tabSub.taskId);
+            assert.equal(busyQueue.activeTask?.agentId, 'agent-tab');
+            assert.equal(busyQueue.browserLease.locked, true);
+            assert.equal(busyQueue.browserLease.holderTaskId, tabSub.taskId);
+            assert.equal(busyQueue.browserLease.holderAgentId, 'agent-tab');
+            assert.equal(busyQueue.connection.connected, true);
+
+            // Second owner cannot acquire browser lease while first holds it!
+            const deniedLease = d1.store.acquireLease({
+                resource: 'chrome_browser',
+                ownerId: 'competing-owner',
+                taskId: 'other-task',
+                ttlMs: 30_000,
+            });
+            assert.equal(deniedLease.acquired, false);
+            assert.equal(deniedLease.lease.taskId, tabSub.taskId);
+
+            // Expired lease automatically yields to a new holder without restart!
+            const expiredNow = Date.now() + 300_000;
+            assert.equal(d1.store.getLease('chrome_browser', expiredNow), undefined);
+            const expiredTakeover = d1.store.acquireLease({
+                resource: 'chrome_browser_exp_test',
+                ownerId: 'owner-1',
+                taskId: 't-1',
+                ttlMs: 1_000,
+                nowMs: 1_000,
+            });
+            assert.equal(expiredTakeover.acquired, true);
+            const blockedBeforeExp = d1.store.acquireLease({
+                resource: 'chrome_browser_exp_test',
+                ownerId: 'owner-2',
+                taskId: 't-2',
+                ttlMs: 1_000,
+                nowMs: 1_500,
+            });
+            assert.equal(blockedBeforeExp.acquired, false);
+            const allowedAfterExp = d1.store.acquireLease({
+                resource: 'chrome_browser_exp_test',
+                ownerId: 'owner-2',
+                taskId: 't-2',
+                ttlMs: 1_000,
+                nowMs: 2_500,
+            });
+            assert.equal(allowedAfterExp.acquired, true);
+            d1.store.releaseLease('chrome_browser_exp_test');
+
+            // Release resolve -> returns tab_taken(tab_closed) -> lease automatically released!
+            resolveGate();
+            let tabSum = await call('get_task', { taskId: tabSub.taskId }, { home });
+            for (let i = 0; i < 20 && (tabSum.state === 'queued' || tabSum.state === 'running'); i++) {
+                tabSum = await call('get_task', { taskId: tabSub.taskId, sinceRevision: tabSum.revision, waitMs: 500 }, { home });
+            }
+            assert.equal(tabSum.state, 'paused');
+            assert.equal(tabSum.pauseReason, 'tab_taken');
+            assert.equal(tabSum.pauseDetail, 'tab_closed');
+            assert.equal(tabSum.exceptions[0].reason, 'tab_taken');
+            assert.equal(tabSum.exceptions[0].reasonDetail, 'tab_closed');
+
+            const tabReport = await call('get_report', { taskId: tabSub.taskId, offset: 0, limit: 10 }, { home });
+            assert.equal(tabReport.agentId, 'agent-tab');
+            assert.equal(tabReport.owner, 'qa:user');
+            assert.equal(tabReport.pauseReason, 'tab_taken');
+            assert.equal(tabReport.pauseDetail, 'tab_closed');
+            assert.equal(tabReport.failures[0].reason, 'tab_taken');
+            assert.equal(tabReport.failures[0].reasonDetail, 'tab_closed');
+
+            const idleQueue = await call('get_queue', {}, { home });
+            assert.equal(idleQueue.browserLease.locked, false);
+
+            // 4. Safe cooperative cancel_task on a running task (never corrupts in-flight file write/commit!)
+            // Also verify cancelling a queued task behind it removes it from get_queue immediately.
+            const cancelSub = await call('archive_excel', {
+                input: 'excel_cancel.xlsx',
+                output: 'cancel_out',
+                agentId: 'agent-cancel',
+                owner: 'ops:user',
+            }, { home });
+            await slowItemStarted;
+
+            const queuedBehind = await call('download_video', {
+                url: 'https://www.douyin.com/video/7200000000000002099',
+                output: 'out_b',
+                agentId: 'agent-queued',
+            }, { home });
+            const queueWithPending = await call('get_queue', {}, { home });
+            assert.equal(queueWithPending.activeTask?.taskId, cancelSub.taskId);
+            assert.equal(queueWithPending.queuedTasks.some((t: { taskId: string }) => t.taskId === queuedBehind.taskId), true);
+
+            const cancelledQueued = await call('cancel_task', {
+                taskId: queuedBehind.taskId,
+                reason: 'drop_queued',
+            }, { home });
+            assert.equal(cancelledQueued.state, 'cancelled');
+            assert.equal(cancelledQueued.stateReason, 'drop_queued');
+            const queueAfterQueuedCancel = await call('get_queue', {}, { home });
+            assert.equal(queueAfterQueuedCancel.queuedTasks.some((t: { taskId: string }) => t.taskId === queuedBehind.taskId), false);
+
+            // Issue cancel_task while item 0 is mid-download; release item 0 shortly after
+            const cancelPromise = call('cancel_task', {
+                taskId: cancelSub.taskId,
+                reason: 'operator_cancelled',
+            }, { home });
+            await new Promise(r => setTimeout(r, 30));
+            releaseSlowItem();
+            const cancelledSum = await cancelPromise;
+            assert.equal(cancelledSum.state, 'cancelled');
+            assert.equal(cancelledSum.stateReason, 'operator_cancelled');
+            assert.equal(cancelledSum.agentId, 'agent-cancel');
+            // Item 0 finished downloading & committing intact; item 1 was NOT started!
+            const item0 = d1.store.getItem(cancelSub.taskId, 0)!;
+            const item1 = d1.store.getItem(cancelSub.taskId, 1)!;
+            assert.equal(item0.entry.status, 'downloaded');
+            assert.equal(await customArchive.reusable(outCancel, item0.entry), true);
+            assert.equal(item1.entry.status, 'pending');
+            assert.equal(downloadHitsByUrl.get('https://v3-web.douyinvod.com/slow-item-2.mp4'), undefined);
+
+            // Cancelled task refuses resume_task / retry_failed
+            await assert.rejects(
+                () => call('resume_task', { taskId: cancelSub.taskId }, { home }),
+                (err: { code?: string }) => err.code === 'task_cancelled',
+            );
+            // Cancelled unfinished work 2002 can still be freshly submitted by another agent!
+            const fresh2002 = await call('download_video', {
+                url: 'https://www.douyin.com/video/7200000000000002002',
+                output: 'out_b',
+                agentId: 'agent-fresh',
+            }, { home });
+            assert.equal(fresh2002.duplicate, undefined);
+            assert.notEqual(fresh2002.taskId, cancelSub.taskId);
+            let sum2002 = await call('get_task', { taskId: fresh2002.taskId }, { home });
+            for (let i = 0; i < 20 && (sum2002.state === 'queued' || sum2002.state === 'running'); i++) {
+                sum2002 = await call('get_task', { taskId: fresh2002.taskId, sinceRevision: sum2002.revision, waitMs: 500 }, { home });
+            }
+            assert.equal(sum2002.state, 'completed');
+
+            // 5. list_tasks filtering by state, agentId, and limit
+            const byAgent = await call('list_tasks', { agentId: 'agent-gamma', limit: 10 }, { home });
+            assert.equal(byAgent.total, 1);
+            assert.equal(byAgent.tasks[0].taskId, mixedSub.taskId);
+            assert.equal(byAgent.tasks[0].owner, 'team:ingest');
+
+            const byCancelled = await call('list_tasks', { state: 'cancelled' }, { home });
+            assert.equal(byCancelled.total, 2);
+            assert.equal(byCancelled.tasks.some((t: { taskId: string }) => t.taskId === cancelSub.taskId), true);
+            assert.equal(byCancelled.tasks.some((t: { taskId: string }) => t.taskId === queuedBehind.taskId), true);
+
+            const limited = await call('list_tasks', { limit: 2 }, { home });
+            assert.equal(limited.tasks.length, 2);
+            assert.ok(limited.total >= 5);
+
+            // 6. Simulate crash leaving an unexpired browser lease in SQLite -> restart MUST clear stale lease & preserve tasks, actors, and WS diagnostics!
+            d1.store.acquireLease({
+                resource: 'chrome_browser',
+                ownerId: 'crashed-owner',
+                taskId: 'crashed-task',
+                agentId: 'agent-crashed',
+                ttlMs: 300_000,
+            });
+            ws1.close();
+            ws1 = null;
+            await new Promise(r => setTimeout(r, 30));
+            await d1.stop();
+            d1 = null;
+
+            d2 = await createDaemon({ home, port: 0, archive: customArchive, fetchFn, backoffBaseMs: 5 });
+
+            // Stale lease MUST be cleared on startup!
+            const queueAfterRestart = await call('get_queue', {}, { home });
+            assert.equal(queueAfterRestart.browserLease.locked, false);
+            // Persisted WS diagnostics survive restart and do not leak pairing secret!
+            assert.ok(queueAfterRestart.connection.lastConnectedAt);
+            assert.ok(queueAfterRestart.connection.lastDisconnectReason);
+            assert.equal(JSON.stringify(queueAfterRestart).includes(pair.secret), false);
+
+            // Reconnect after restart increments reconnectCount!
+            const prevRc = queueAfterRestart.connection.reconnectCount as number;
+            ws2 = await attachMockChrome(d2.wsPort, pair.secret, () => {});
+            await new Promise(r => setTimeout(r, 30));
+            const statusAfterReconnect = await call('jiancai_status', {}, { home });
+            assert.equal(statusAfterReconnect.extension.connected, true);
+            assert.equal(statusAfterReconnect.extension.reconnectCount, prevRc + 1);
+            assert.equal(JSON.stringify(statusAfterReconnect).includes(pair.secret), false);
+
+            // Persisted tasks & agentId/owner & cancelled state survive restart!
+            const listAfterRestart = await call('list_tasks', { limit: 50 }, { home });
+            const foundMixed = listAfterRestart.tasks.find((t: { taskId: string }) => t.taskId === mixedSub.taskId);
+            assert.ok(foundMixed);
+            assert.equal(foundMixed.agentId, 'agent-gamma');
+            assert.equal(foundMixed.owner, 'team:ingest');
+            const foundCancelled = listAfterRestart.tasks.find((t: { taskId: string }) => t.taskId === cancelSub.taskId);
+            assert.ok(foundCancelled);
+            assert.equal(foundCancelled.state, 'cancelled');
+            assert.equal(foundCancelled.stateReason, 'operator_cancelled');
+
+            // Verify ZERO secrets/tokens/URLs persisted in SQLite across all tables!
+            ws2.close();
+            ws2 = null;
+            await d2.stop();
+            d2 = null;
+
+            const rawDb = new DatabaseSync(path.join(home, 'bridge.db'), { readOnly: true });
+            const dump = JSON.stringify({
+                tasks: rawDb.prepare('SELECT * FROM tasks').all(),
+                items: rawDb.prepare('SELECT * FROM items').all(),
+                leases: rawDb.prepare('SELECT * FROM resource_leases').all(),
+                ws: rawDb.prepare('SELECT * FROM ws_diagnostics').all(),
+            });
+            rawDb.close();
+            assert.equal(dump.includes(pair.secret), false);
+            assert.equal(dump.includes('SECRET_'), false);
+            assert.equal(dump.includes('agentA_token'), false);
+            assert.equal(dump.includes('douyinvod.com'), false);
+            assert.equal(dump.includes('xhscdn.com'), false);
+            assert.equal(dump.includes('xsec_token'), false);
+        } finally {
+            ws1?.close();
+            ws2?.close();
+            await d1?.stop();
+            await d2?.stop();
+        }
+    });
+
+    it('migrates legacy bridge.db without agent_id/owner/state_reason/reason_detail before creating new indexes', async () => {
+        const legacyDir = path.join(tmpRoot, 'case-legacy-migrate');
+        await fsp.mkdir(legacyDir, { recursive: true });
+        const dbPath = path.join(legacyDir, 'bridge.db');
+
+        // Pre-create a legacy bridge.db matching pre-Phase-1 schema (no agent_id, owner, state_reason, report_error, reason_detail)
+        const legacyDb = new DatabaseSync(dbPath);
+        legacyDb.exec(`
+            CREATE TABLE tasks (
+                task_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                state TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1,
+                input_path TEXT,
+                input_sha256 TEXT,
+                selection_json TEXT,
+                source_ref TEXT,
+                output_alias TEXT NOT NULL,
+                output_dir TEXT NOT NULL,
+                dedup_key TEXT NOT NULL UNIQUE,
+                platform_state_json TEXT NOT NULL DEFAULT '{}',
+                report_index TEXT,
+                report_failures TEXT,
+                report_fallback INTEGER,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX idx_tasks_output_dir ON tasks(output_dir);
+            CREATE INDEX idx_tasks_output_alias ON tasks(output_alias);
+            CREATE INDEX idx_tasks_updated_at ON tasks(updated_at);
+
+            CREATE TABLE items (
+                task_id TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE CASCADE,
+                idx INTEGER NOT NULL,
+                platform TEXT NOT NULL,
+                sheet TEXT NOT NULL,
+                row_num INTEGER NOT NULL,
+                work_id TEXT,
+                work_key TEXT NOT NULL,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL,
+                duration REAL,
+                has_audio INTEGER,
+                status TEXT NOT NULL,
+                reason TEXT,
+                stage TEXT,
+                advice TEXT,
+                relative_path TEXT,
+                media_json TEXT,
+                route TEXT,
+                rounds INTEGER NOT NULL DEFAULT 0,
+                pending_commit_part TEXT,
+                pending_commit_media_json TEXT,
+                pending_commit_route TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (task_id, idx)
+            );
+            CREATE INDEX idx_items_task_status ON items(task_id, status);
+            CREATE INDEX idx_items_task_key ON items(task_id, work_key);
+        `);
+
+        const now = new Date().toISOString();
+        legacyDb.prepare(`
+            INSERT INTO tasks (
+                task_id, kind, state, revision, output_alias, output_dir, dedup_key,
+                platform_state_json, created_at, updated_at
+            ) VALUES ('vid-legacy-1', 'download_video', 'completed', 2, 'default', ?, 'legacy-dedup-key', '{}', ?, ?)
+        `).run(path.join(legacyDir, 'out-legacy'), now, now);
+        legacyDb.prepare(`
+            INSERT INTO items (
+                task_id, idx, platform, sheet, row_num, work_id, work_key,
+                title, author, status, rounds, updated_at
+            ) VALUES ('vid-legacy-1', 0, 'dy', 'single', 1, '7900000000000000001', 'douyin:7900000000000000001', 'Legacy', 'Author', 'downloaded', 0, ?)
+        `).run(now);
+        legacyDb.close();
+
+        // Opening JobStore on the legacy DB must migrate columns BEFORE creating idx_tasks_agent_id / idx_items_platform_work_id
+        const store = await JobStore.open(dbPath);
+        try {
+            // Existing legacy records remain intact and readable
+            const legacyTask = store.getTask('vid-legacy-1');
+            assert.ok(legacyTask);
+            assert.equal(legacyTask.state, 'completed');
+            assert.equal(legacyTask.agentId, undefined);
+            const legacyItem = store.getItem('vid-legacy-1', 0);
+            assert.ok(legacyItem);
+            assert.equal(legacyItem.entry.id, '7900000000000000001');
+
+            // New fields (agentId, owner, stateReason, reasonDetail) can be written and queried
+            const created = store.createTaskOrGetDuplicate({
+                kind: 'download_video',
+                outputAlias: 'new_alias',
+                outputAliasRoot: path.join(legacyDir, 'out-new'),
+                outputDir: path.join(legacyDir, 'out-new', 'single'),
+                dedupKey: computeDedupKey({ test: 'legacy-migration-new-task' }),
+                agentId: 'agent-migrated',
+                owner: 'owner:migrated',
+                rows: [{
+                    platform: 'xhs',
+                    sheet: 'single',
+                    row: 1,
+                    id: '660000000000000000009999',
+                    key: 'xiaohongshu:660000000000000000009999',
+                    title: 'Migrated',
+                    author: 'A',
+                }],
+            });
+            assert.equal(created.task.agentId, 'agent-migrated');
+            assert.equal(created.task.owner, 'owner:migrated');
+
+            store.updateItem(created.task.taskId, 0, {
+                status: 'waiting',
+                reason: 'tab_taken',
+                reasonDetail: 'tab_closed',
+            });
+            store.updateTaskState(created.task.taskId, 'cancelled', {
+                bumpRevision: true,
+                stateReason: 'migration_check',
+            });
+
+            const listed = store.listTasks({ agentId: 'agent-migrated', state: 'cancelled' });
+            assert.equal(listed.total, 1);
+            assert.equal(listed.tasks[0].taskId, created.task.taskId);
+            assert.equal(listed.tasks[0].owner, 'owner:migrated');
+            assert.equal(listed.tasks[0].stateReason, 'migration_check');
+            assert.equal(store.getItem(created.task.taskId, 0)?.entry.reasonDetail, 'tab_closed');
+
+            const lease = store.acquireLease({
+                resource: 'chrome_browser',
+                ownerId: 'mig-owner',
+                taskId: created.task.taskId,
+                agentId: 'agent-migrated',
+            });
+            assert.equal(lease.acquired, true);
+            store.releaseLease('chrome_browser', 'mig-owner');
+
+            const diag = store.recordWsDisconnected({ reason: 'migration_test' });
+            assert.equal(diag.lastDisconnectReason, 'migration_test');
+        } finally {
+            store.close();
+        }
+
+        // Verify all expected indexes exist in SQLite after migration
+        const verifyDb = new DatabaseSync(dbPath, { readOnly: true });
+        const taskIdx = (verifyDb.prepare('PRAGMA index_list(tasks)').all() as Array<{ name: string }>).map(i => i.name);
+        const itemIdx = (verifyDb.prepare('PRAGMA index_list(items)').all() as Array<{ name: string }>).map(i => i.name);
+        verifyDb.close();
+        assert.ok(taskIdx.includes('idx_tasks_agent_id'));
+        assert.ok(taskIdx.includes('idx_tasks_state'));
+        assert.ok(itemIdx.includes('idx_items_platform_work_id'));
     });
 });

@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
-import type { Binding, Failure, FromChrome, FromService, Platform } from '../contracts/index.js';
+import type { Binding, Failure, FromChrome, FromService, Platform, TabTakenDetail } from '../contracts/index.js';
 import { PORT } from '../contracts/index.js';
 import { fromChromeSchema } from './schemas.js';
 import {
@@ -16,6 +16,7 @@ import {
     isAllowedMediaUrl,
     isAllowedPageUrl,
     parseExtensionOrigin,
+    redactSecrets,
     verifyHmacProof,
     writeAll,
     type PairingState,
@@ -36,13 +37,19 @@ export class ChromeRequestError extends BridgeError {
     readonly reason: Failure;
     readonly retryAfter?: number;
     readonly tabId?: number;
+    readonly detail?: TabTakenDetail;
 
-    constructor(reason: Failure, message: string, options?: { retryAfter?: number; tabId?: number }) {
+    constructor(
+        reason: Failure,
+        message: string,
+        options?: { retryAfter?: number; tabId?: number; detail?: TabTakenDetail },
+    ) {
         super(reason, message);
         this.name = 'ChromeRequestError';
         this.reason = reason;
         if (options?.retryAfter !== undefined) this.retryAfter = options.retryAfter;
         if (options?.tabId !== undefined) this.tabId = options.tabId;
+        if (options?.detail !== undefined) this.detail = options.detail;
     }
 }
 
@@ -102,7 +109,26 @@ type AuthSession = {
     version: string;
     lastSeen: number;
     livenessTimer: NodeJS.Timeout;
+    closeReason?: string;
 };
+
+function sanitizeDisconnectReason(raw: string | undefined, fallback: string): string {
+    const cleaned = redactSecrets(raw ?? '').replace(/[\r\n\t]+/g, ' ').trim();
+    if (!cleaned) return fallback;
+    return cleaned.length <= 64 ? cleaned : cleaned.slice(0, 64);
+}
+
+function closeCodeReason(code: number, rawReason?: Buffer): string {
+    const text = rawReason && rawReason.length > 0 ? rawReason.toString('utf8') : '';
+    const sanitized = sanitizeDisconnectReason(text, '');
+    if (sanitized) return sanitized;
+    switch (code) {
+        case 1000: return 'normal_close';
+        case 1001: return 'going_away';
+        case 1006: return 'abnormal_close';
+        default: return `close_${code}`;
+    }
+}
 
 function bindingMatches(a: Binding, b: Binding): boolean {
     return (
@@ -221,7 +247,8 @@ export class ChromeBridgeServer extends EventEmitter {
         this.pendingSockets.clear();
         if (this.session) {
             const ws = this.session.ws;
-            this.cleanupSession(this.session, new ChromeRequestError('offline', 'Chrome extension disconnected'));
+            this.session.closeReason = reason;
+            this.cleanupSession(this.session, new ChromeRequestError('offline', 'Chrome extension disconnected'), reason);
             try { ws.close(code, reason); } catch { /* ignore */ }
         }
     }
@@ -327,11 +354,12 @@ export class ChromeBridgeServer extends EventEmitter {
             this.handleAuthenticatedMessage(ws, msg);
         });
 
-        ws.on('close', () => {
+        ws.on('close', (code: number, reasonBuf: Buffer) => {
             clearTimeout(handshakeTimer);
             this.pendingSockets.delete(ws);
             if (this.session && this.session.ws === ws) {
-                this.cleanupSession(this.session, new ChromeRequestError('offline', 'Chrome extension disconnected'));
+                const reason = this.session.closeReason ?? closeCodeReason(code, reasonBuf);
+                this.cleanupSession(this.session, new ChromeRequestError('offline', 'Chrome extension disconnected'), reason);
             }
         });
 
@@ -339,7 +367,8 @@ export class ChromeBridgeServer extends EventEmitter {
             clearTimeout(handshakeTimer);
             this.pendingSockets.delete(ws);
             if (this.session && this.session.ws === ws) {
-                this.cleanupSession(this.session, new ChromeRequestError('offline', 'Chrome WebSocket error'));
+                const reason = this.session.closeReason ?? 'socket_error';
+                this.cleanupSession(this.session, new ChromeRequestError('offline', 'Chrome WebSocket error'), reason);
             }
         });
     }
@@ -365,7 +394,8 @@ export class ChromeBridgeServer extends EventEmitter {
 
         if (this.session && this.session.ws !== ws) {
             const old = this.session;
-            this.cleanupSession(old, new ChromeRequestError('offline', 'Replaced by reconnected Chrome session'));
+            old.closeReason = 'replaced';
+            this.cleanupSession(old, new ChromeRequestError('offline', 'Replaced by reconnected Chrome session'), 'replaced');
             try { old.ws.close(1000, 'replaced'); } catch { /* ignore */ }
         }
 
@@ -373,6 +403,7 @@ export class ChromeBridgeServer extends EventEmitter {
         const livenessTimer = setInterval(() => {
             if (!this.session || this.session.ws !== ws) return;
             if (Date.now() - this.session.lastSeen > heartbeatTimeoutMs) {
+                this.session.closeReason = 'heartbeat_timeout';
                 ws.terminate();
             }
         }, Math.min(20_000, Math.max(1_000, Math.floor(heartbeatTimeoutMs / 3))));
@@ -386,14 +417,15 @@ export class ChromeBridgeServer extends EventEmitter {
             livenessTimer,
         };
         this.sendJson(ws, { type: 'ready' });
-        this.emit('connected', { extensionId, version });
+        this.emit('connected', { extensionId, version, connectedAt: new Date().toISOString() });
     }
 
-    private cleanupSession(session: AuthSession, err: Error): void {
+    private cleanupSession(session: AuthSession, err: Error, disconnectReason = 'disconnected'): void {
         clearInterval(session.livenessTimer);
-        if (this.session === session) {
-            this.session = null;
+        if (this.session !== session) {
+            return;
         }
+        this.session = null;
         if (this.activeResolve) {
             const pending = this.activeResolve;
             this.activeResolve = null;
@@ -403,7 +435,10 @@ export class ChromeBridgeServer extends EventEmitter {
         if (this.activeFetch) {
             this.abortActiveFetch(err);
         }
-        this.emit('disconnected');
+        this.emit('disconnected', {
+            reason: sanitizeDisconnectReason(disconnectReason, 'disconnected'),
+            disconnectedAt: new Date().toISOString(),
+        });
     }
 
     private parseTextMessage(data: RawData): FromChrome | undefined {
@@ -485,6 +520,7 @@ export class ChromeBridgeServer extends EventEmitter {
                 this.abortActiveFetch(new ChromeRequestError(msg.reason, `Chrome fetch error: ${msg.reason}`, {
                     retryAfter: msg.retryAfter,
                     tabId: msg.tabId,
+                    detail: msg.detail,
                 }));
                 return;
             }
@@ -495,6 +531,7 @@ export class ChromeBridgeServer extends EventEmitter {
                 req.reject(new ChromeRequestError(msg.reason, `Chrome resolve error: ${msg.reason}`, {
                     retryAfter: msg.retryAfter,
                     tabId: msg.tabId,
+                    detail: msg.detail,
                 }));
                 return;
             }

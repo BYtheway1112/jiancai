@@ -1,4 +1,5 @@
 import {douyinImageSource,xhsImageSource} from '../utils/image-source';
+import {videoSources} from './douyin-video';
 import {xhsVideoTrack} from './xhs-video';
 export type Platform = 'xhs' | 'dy';
 export type Value = string | number | string[];
@@ -42,6 +43,8 @@ function candidateUrls(value:any): string[] {
 }
 /** Prefer a signed CDN media URL over Douyin's HTML-producing play endpoint. */
 export function resolveDouyinVideoUrl(video:any): string | undefined {
+  const ranked = videoSources(video);
+  if (ranked.length) return ranked[0];
   const candidates = [
     ...candidateUrls(video?.download_addr),
     ...candidateUrls(video?.play_addr),

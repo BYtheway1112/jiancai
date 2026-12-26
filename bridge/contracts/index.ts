@@ -1,13 +1,18 @@
 // Public inputs, in-process archive boundary and loopback wire protocol. Times in seconds unless suffixed Ms.
 export type Platform = 'xhs' | 'dy';
+export type TaskState = 'queued' | 'running' | 'paused' | 'interrupted' | 'completed' | 'partial' | 'failed' | 'cancelled';
+export type TabTakenDetail = 'user_activated' | 'tab_closed' | 'tab_navigated' | 'window_closed' | 'page_refreshed' | 'unknown';
 export type ToolArgs = {
     jiancai_status: {};
-    download_video: {url?: string; sourceRef?: string; expectedId?: string; output?: string};
-    archive_excel: {input: string; sheets?: string[]; rows?: number[]; output?: string; dryRun?: boolean};
+    download_video: {url?: string; sourceRef?: string; expectedId?: string; output?: string; agentId?: string; owner?: string};
+    archive_excel: {input: string; sheets?: string[]; rows?: number[]; output?: string; dryRun?: boolean; agentId?: string; owner?: string};
     get_task: {taskId: string; sinceRevision?: number; waitMs?: number};
     resume_task: {taskId: string; filter?: 'unfinished' | 'unverified' | 'failed'};
     retry_failed: {taskId: string};
     get_report: {taskId: string; offset?: number; limit?: number};
+    list_tasks: {limit?: number; state?: TaskState; agentId?: string};
+    get_queue: {};
+    cancel_task: {taskId: string; reason?: string};
 };
 export type Method = keyof ToolArgs | 'stop' | 'pair' | 'unpair';
 export type Config = {
@@ -25,7 +30,7 @@ export type Media = {
 };
 export type Entry = Omit<Row,'page'|'direct'> & {
     status: 'pending'|'downloaded'|'reused'|'skipped'|'failed'|'unverified'|'waiting';
-    reason?: string; stage?: string; advice?: string; relativePath?: string; media?: Media;
+    reason?: string; reasonDetail?: string; stage?: string; advice?: string; relativePath?: string; media?: Media;
     route?: 'direct'|'refresh'|'browser'|'reuse'; rounds?: number;
 };
 export type Reports = {index: string; failures: string; fallback: boolean; invalid: number[]};
@@ -58,6 +63,6 @@ export type FromChrome =
     | {type:'auth'; proof:string}
     | {type:'ping'}
     | (Bound & {type:'sources'; id:string; urls:string[]; title:string; author:string; duration?:number})
-    | (Bound & {type:'error'; reason:Failure; retryAfter?:number})
+    | (Bound & {type:'error'; reason:Failure; retryAfter?:number; detail?:TabTakenDetail})
     | (Bound & {type:'begin'; bytes?:number})
     | (Bound & {type:'end'; bytes:number});

@@ -9,13 +9,16 @@ function createRecorder() {
     const err: string[] = [];
 
     const responses = new Map<Method, any>([
-        ['jiancai_status', { service: 'running', extension: 'connected', version: '0.4.0' }],
+        ['jiancai_status', { service: 'running', extension: 'connected', version: '0.4.1' }],
         ['download_video', { taskId: 'dl-01', state: 'queued', totalRows: 1 }],
         ['archive_excel', { taskId: 'demo-01', state: 'queued', totalRows: 5 }],
         ['get_task', { taskId: 'demo-01', state: 'running', completed: 2, totalRows: 5 }],
         ['resume_task', { taskId: 'demo-01', state: 'queued' }],
         ['retry_failed', { taskId: 'demo-01', state: 'queued', retried: 1 }],
         ['get_report', { taskId: 'demo-01', totalRows: 5, downloaded: 4, failed: 1 }],
+        ['list_tasks', { tasks: [{ taskId: 'demo-01', state: 'running', agentId: 'agent-a' }], total: 1, limit: 20, filters: { agentId: 'agent-a' } }],
+        ['get_queue', { activeTask: null, queuedTasks: [], counts: { active: 0, queued: 0, paused: 0, interrupted: 0 }, browserLease: { resource: 'chrome_browser', locked: false }, connection: { paired: false, connected: false, reconnectCount: 0, lastConnectedAt: null, lastDisconnectedAt: null, lastDisconnectReason: null } }],
+        ['cancel_task', { taskId: 'demo-01', state: 'cancelled', stateReason: 'operator_stop' }],
         ['pair', { port: 41736, secret: 'a'.repeat(64) }],
         ['unpair', { ok: true }],
         ['stop', { ok: true }],
@@ -164,4 +167,66 @@ test('CLI validates arguments and redacts signed URLs from error output', async 
     );
     assert.ok(!rec3.err[0].includes('SECRET_ARG'));
     assert.ok(!rec3.err[0].includes('douyinvod.com'));
+});
+
+test('CLI supports agentId/owner options and tasks/queue/cancel commands with --json', async () => {
+    const rec = createRecorder();
+
+    assert.equal(
+        await runCli(
+            ['download', 'https://www.douyin.com/video/1234567890123456789', '--agent-id', 'agent-a', '--owner', 'team:media', '--json'],
+            rec.deps,
+            rec.io,
+        ),
+        0,
+    );
+    assert.equal(
+        await runCli(
+            ['archive', '--input', '示例.xlsx', '--agent-id', 'agent-b', '--owner', 'owner@local', '--json'],
+            rec.deps,
+            rec.io,
+        ),
+        0,
+    );
+    assert.equal(
+        await runCli(['tasks', '--limit', '10', '--state', 'running', '--agent-id', 'agent-a', '--json'], rec.deps, rec.io),
+        0,
+    );
+    assert.equal(await runCli(['queue', '--json'], rec.deps, rec.io), 0);
+    assert.equal(await runCli(['cancel', 'demo-01', '--reason', 'operator_stop', '--json'], rec.deps, rec.io), 0);
+
+    assert.deepEqual(rec.calls, [
+        {
+            method: 'download_video',
+            args: {
+                url: 'https://www.douyin.com/video/1234567890123456789',
+                agentId: 'agent-a',
+                owner: 'team:media',
+            },
+        },
+        {
+            method: 'archive_excel',
+            args: {
+                input: '示例.xlsx',
+                agentId: 'agent-b',
+                owner: 'owner@local',
+            },
+        },
+        {
+            method: 'list_tasks',
+            args: { limit: 10, state: 'running', agentId: 'agent-a' },
+        },
+        { method: 'get_queue', args: {} },
+        { method: 'cancel_task', args: { taskId: 'demo-01', reason: 'operator_stop' } },
+    ]);
+
+    assert.equal(rec.out.length, 5);
+    for (const line of rec.out) {
+        assert.doesNotThrow(() => JSON.parse(line));
+    }
+
+    // Invalid actor / state / reason rejected
+    assert.throws(() => parseCliArgs(['download', 'https://www.douyin.com/video/1234567890123456789', '--agent-id', 'bad agent/id?x=1']));
+    assert.throws(() => parseCliArgs(['tasks', '--state', 'unknown_state']));
+    assert.throws(() => parseCliArgs(['cancel', 'demo-01', '--reason', 'https://evil.com/?token=123']));
 });

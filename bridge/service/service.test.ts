@@ -9,8 +9,9 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import WebSocket from 'ws';
 import type { Archive, Config, Entry, FromService, Media, Platform, Row } from '../contracts/index.js';
 import { call } from './client.js';
-import { createDaemon, type DaemonHandle } from './daemon.js';
+import { createDaemon, recoverablePageForEntry, shouldRetryRecoveredSource, type DaemonHandle } from './daemon.js';
 import { createMcpServer } from './mcp.js';
+import { fromChromeSchema } from './schemas.js';
 import { computeHmacProof, generateNonce, redactSecrets } from './security.js';
 
 const EXT_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -92,7 +93,7 @@ async function connectAndAuth(port: number, origin: string, secret: string): Pro
     });
 
     const clientNonce = generateNonce();
-    ws.send(JSON.stringify({ type: 'hello', nonce: clientNonce, version: '0.4.0' }));
+    ws.send(JSON.stringify({ type: 'hello', nonce: clientNonce, version: '0.4.1' }));
 
     const challenge = await new Promise<{ type: 'challenge'; nonce: string; proof: string }>((resolve, reject) => {
         ws.once('message', data => resolve(JSON.parse(data.toString())));
@@ -122,6 +123,20 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
     let outsideDir: string;
     let outputDir: string;
     let daemon: DaemonHandle;
+
+    it('reconstructs only canonical platform pages for restart recovery', () => {
+        assert.equal(recoverablePageForEntry('dy', '7123456789012345678'), 'https://www.douyin.com/video/7123456789012345678');
+        assert.equal(recoverablePageForEntry('xhs', '660000000000000000000001'), 'https://www.xiaohongshu.com/explore/660000000000000000000001');
+        assert.equal(recoverablePageForEntry('dy'), undefined);
+    });
+
+    it('retries a need_source row after a safe source reconstruction', () => {
+        assert.equal(shouldRetryRecoveredSource('failed', 'need_source', 'unfinished'), true);
+        assert.equal(shouldRetryRecoveredSource('failed', 'need_source', 'failed'), true);
+        assert.equal(shouldRetryRecoveredSource('failed', 'need_source', 'unverified'), false);
+        assert.equal(shouldRetryRecoveredSource('failed', 'deleted', 'failed'), false);
+        assert.equal(shouldRetryRecoveredSource('pending', 'need_source', 'unfinished'), false);
+    });
 
     before(async () => {
         tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'jc-svc-'));
@@ -200,7 +215,7 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
                 headers: { Origin: `chrome-extension://${EXT_A}` },
             });
             await new Promise<void>(r => ws.once('open', () => r()));
-            ws.send(JSON.stringify({ type: 'hello', nonce: generateNonce(), version: '0.4.0' }));
+            ws.send(JSON.stringify({ type: 'hello', nonce: generateNonce(), version: '0.4.1' }));
             await new Promise<void>(r => ws.once('message', () => r())); // challenge
             ws.send(JSON.stringify({ type: 'auth', proof: 'f'.repeat(64) }));
             await new Promise<void>((resolve, reject) => {
@@ -345,6 +360,20 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
         await new Promise(r => setTimeout(r, 30));
         assert.equal(receivedFromService.some(m => m.type === 'release'), true);
 
+        // Verify page_refreshed detail is accepted in FromChrome error frames
+        const refreshedFrame = fromChromeSchema.safeParse({
+            type: 'error',
+            requestId: 'req-refresh',
+            taskId: 'demo-01',
+            platform: 'dy',
+            expectedId: '7123456789012345678',
+            generation: 1,
+            tabId: 42,
+            reason: 'tab_taken',
+            detail: 'page_refreshed',
+        });
+        assert.equal(refreshedFrame.success, true);
+
         // Oversized binary chunk (> 64 KiB) aborts fetch and cleans up .part file
         ws.removeAllListeners('message');
         const partOversized = path.join(tmpDir, 'fetch-oversized.part');
@@ -415,7 +444,7 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
         );
     });
 
-    it('exposes ONLY the 7 MCP tools, validates schemas, and closing MCP adapter does NOT kill daemon', async () => {
+    it('exposes the 10 MCP tools, validates schemas (including list_tasks/get_queue/cancel_task), and closing MCP adapter does NOT kill daemon', async () => {
         const mcpServer = createMcpServer((method, args) => call(method, args, { home: homeDir }));
         const client = new Client({ name: 'test-agent', version: '1.0.0' });
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -429,24 +458,50 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
         const names = listed.tools.map(t => t.name).sort();
         assert.deepEqual(names, [
             'archive_excel',
+            'cancel_task',
             'download_video',
+            'get_queue',
             'get_report',
             'get_task',
             'jiancai_status',
+            'list_tasks',
             'resume_task',
             'retry_failed',
         ]);
 
-        // Valid tool call works
+        // Valid tool calls work (including new coordination tools)
         const statusRes = await client.callTool({ name: 'jiancai_status', arguments: {} });
         assert.equal(statusRes.isError, undefined);
         const text = (statusRes.content as Array<{ type: string; text: string }>)[0].text;
         const parsed = JSON.parse(text);
         assert.equal(parsed.service.running, true);
+        assert.equal(typeof parsed.extension.reconnectCount, 'number');
+        assert.equal('lastConnectedAt' in parsed.extension, true);
+        assert.equal('lastDisconnectReason' in parsed.extension, true);
 
-        // Invalid tool input (both url and sourceRef omitted) returns safe error
+        const listRes = await client.callTool({ name: 'list_tasks', arguments: { limit: 10 } });
+        assert.equal(listRes.isError, undefined);
+        const listParsed = JSON.parse((listRes.content as Array<{ type: string; text: string }>)[0].text);
+        assert.equal(Array.isArray(listParsed.tasks), true);
+        assert.equal(listParsed.limit, 10);
+
+        const queueRes = await client.callTool({ name: 'get_queue', arguments: {} });
+        assert.equal(queueRes.isError, undefined);
+        const queueParsed = JSON.parse((queueRes.content as Array<{ type: string; text: string }>)[0].text);
+        assert.equal(Array.isArray(queueParsed.queuedTasks), true);
+        assert.equal(queueParsed.browserLease.resource, 'chrome_browser');
+        assert.equal(typeof queueParsed.connection.reconnectCount, 'number');
+
+        // Invalid tool inputs return safe errors
         const badRes = await client.callTool({ name: 'download_video', arguments: {} });
         assert.equal(badRes.isError, true);
+        const badActorRes = await client.callTool({
+            name: 'download_video',
+            arguments: { url: 'https://www.douyin.com/video/7123456789012345678', agentId: 'bad agent/id?token=1' },
+        });
+        assert.equal(badActorRes.isError, true);
+        const badCancelRes = await client.callTool({ name: 'cancel_task', arguments: { taskId: 'missing-task' } });
+        assert.equal(badCancelRes.isError, true);
 
         // Close MCP adapter & client; daemon must stay alive!
         await client.close();
@@ -454,6 +509,38 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
 
         const stillAlive = await call('jiancai_status', {}, { home: homeDir });
         assert.equal(stillAlive.service.running, true);
+    });
+
+    it('persists WebSocket reconnect diagnostics and redacts any secret in disconnect reasons', async () => {
+        const pairInfo = await call('pair', {}, { home: homeDir });
+        const ext = pairInfo.extensionId ?? EXT_B;
+
+        const beforeQueue = await call('get_queue', {}, { home: homeDir });
+        const prevReconnects = beforeQueue.connection.reconnectCount as number;
+
+        const { ws } = await connectAndAuth(daemon.wsPort, `chrome-extension://${ext}`, pairInfo.secret);
+        await new Promise(r => setTimeout(r, 20));
+        const connectedStatus = await call('jiancai_status', {}, { home: homeDir });
+        assert.equal(connectedStatus.extension.connected, true);
+        assert.equal(connectedStatus.extension.reconnectCount, prevReconnects + 1);
+        assert.ok(connectedStatus.extension.lastConnectedAt);
+        assert.equal(JSON.stringify(connectedStatus).includes(pairInfo.secret), false);
+
+        // Close with a close reason containing a secret-like 64-hex string -> must be redacted!
+        ws.close(1000, `secret=${pairInfo.secret}`);
+        await new Promise(r => setTimeout(r, 40));
+
+        const afterDiscStatus = await call('jiancai_status', {}, { home: homeDir });
+        assert.equal(afterDiscStatus.extension.connected, false);
+        assert.ok(afterDiscStatus.extension.lastDisconnectedAt);
+        assert.ok(afterDiscStatus.extension.lastDisconnectReason);
+        assert.equal(JSON.stringify(afterDiscStatus).includes(pairInfo.secret), false);
+
+        const afterDiscQueue = await call('get_queue', {}, { home: homeDir });
+        assert.equal(afterDiscQueue.connection.connected, false);
+        assert.equal(afterDiscQueue.connection.reconnectCount, prevReconnects + 1);
+        assert.equal(afterDiscQueue.connection.lastDisconnectReason, afterDiscStatus.extension.lastDisconnectReason);
+        assert.equal(JSON.stringify(afterDiscQueue).includes(pairInfo.secret), false);
     });
 
     it('enforces directory isolation, symlink escape rejection, default-deny aliases, and secret redaction', async () => {

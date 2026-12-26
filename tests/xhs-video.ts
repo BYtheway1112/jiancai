@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {normalize} from '../src/collector/model';
-import {alternateVideo, pageVideo, xhsVideoTrack} from '../src/collector/xhs-video';
+import {alternateVideo, alternateVideos, pageVideo, pageVideos, xhsVideoTrack, xhsVideoTracks} from '../src/collector/xhs-video';
 
 const id = 'a'.repeat(24);
 const base = 'https://www.xiaohongshu.com/explore/' + id;
@@ -56,4 +56,58 @@ test('exclude separate audio/video segments, even when larger than the full MP4'
     assert.equal(pageVideo(html(segment.masterUrl), id), undefined);
     assert.equal(xhsVideoTrack({media: {stream: {h264: [{masterUrl: clean, hasAudio: false}]}}}), undefined);
     assert.equal(xhsVideoTrack({media: {stream: {h265: [segment], h264: [{masterUrl: marked}]}}})?.branded, true);
+});
+
+test('supports camelCase/snake_case structures, backup URLs, quality ranking, and caps at 8 candidates', () => {
+    const hd = 'https://sns-video-qc.xhscdn.com/stream/1/110/258/1080p.mp4';
+    const hdBackup = 'https://sns-video-bd.xhscdn.com/stream/1/110/258/1080p-backup.mp4';
+    const sd = 'https://sns-video-qc.xhscdn.com/stream/1/110/258/720p.mp4';
+    const extras = Array.from({length: 10}, (_, i) => ({
+        master_url: `https://sns-video-qc.xhscdn.com/stream/1/110/258/extra-${i}.mp4`,
+        width: 640,
+        height: 360,
+        size: 100 + i,
+    }));
+    const tracks = xhsVideoTracks({
+        stream: {
+            h264: [{masterUrl: sd, width: 1280, height: 720, size: 500}],
+        },
+        media_v2: {
+            stream: {
+                h264: [
+                    {master_url: hd, backup_urls: [hdBackup], width: 1920, height: 1080, size: 900},
+                    ...extras,
+                ],
+            },
+        },
+    });
+    assert.equal(tracks.length, 8);
+    assert.equal(tracks[0].url, hd);
+    assert.equal(tracks[1].url, hdBackup);
+    assert.equal(tracks[2].url, sd);
+});
+
+test('snake_case __INITIAL_STATE__ fallback stays bound to the requested note ID', async t => {
+    const noteCard = {
+        note_id: id,
+        note_type: 'video',
+        video_info: {
+            media: {
+                stream: {
+                    h264: [{master_url: clean, backup_urls: ['https://sns-video-bd.xhscdn.com/stream/1/110/258/b.mp4']}],
+                },
+            },
+        },
+    };
+    const snakeHtml = `<script>window.__INITIAL_STATE__=${JSON.stringify({note: {note_detail_map: {[id]: {note_card: noteCard}}}})};</script>`;
+    const tracks = pageVideos(snakeHtml, id);
+    assert.equal(tracks.length, 2);
+    assert.equal(tracks[0].url, clean);
+    assert.deepEqual(pageVideos(snakeHtml, 'b'.repeat(24)), []);
+
+    t.mock.method(globalThis, 'fetch', async (url: string) =>
+        Object.defineProperty(new Response(snakeHtml), 'url', {value: url}));
+    const alt = await alternateVideos(id, base);
+    assert.equal(alt.length, 2);
+    assert.equal(alt[0].url, clean);
 });

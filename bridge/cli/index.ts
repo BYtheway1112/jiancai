@@ -2,10 +2,10 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { Method } from '../contracts/index.js';
-import { redactSecrets } from '../archive/security.js';
+import { safeError } from '../service/security.js';
 import { methodSchemas as ToolSchemas } from '../service/schemas.js';
 
-export const CLI_VERSION = '0.4.0';
+export const CLI_VERSION = '0.4.1';
 
 export interface CliBridgeDeps {
     call(method: Method, args: Record<string, unknown>): Promise<any>;
@@ -44,15 +44,26 @@ const HELP_TEXT = `简采本机归档 CLI (jiancai v${CLI_VERSION})
     --source-ref <别名>          config.json 中已登记的来源引用
     --expected-id <ID>           预期作品 ID
     --output <别名>              输出批次目录别名（默认 default）
+    --agent-id <ID>              可选，提交来源 Agent 标识
+    --owner <所有者>             可选，任务所有者标识
   archive --input <文件> [选项]  批量归档 Excel 清单中的小红书/抖音视频
     --input <文件>               授权目录内的 .xlsx 清单路径
     --sheets <表1,表2>           可选，指定工作表名（逗号分隔）
     --rows <2,3-5>               可选，指定 1-based Excel 行号
     --output <别名>              输出批次目录别名（默认 default）
     --dry-run                    只读预检，不发媒体请求、不建任务
+    --agent-id <ID>              可选，提交来源 Agent 标识
+    --owner <所有者>             可选，任务所有者标识
   task <taskId> [选项]           查询任务进度与计数
     --since <修订号>             等待修订号变化
     --wait <毫秒>                长轮询等待时间（毫秒）
+  tasks [选项]                   查看任务列表
+    --limit <条数>               返回上限（1-100，默认 20）
+    --state <状态>               按任务状态过滤
+    --agent-id <ID>              按提交来源 Agent 过滤
+  queue                          查看当前活动任务、排队任务、浏览器锁与连接摘要
+  cancel <taskId> [选项]         安全取消未完成任务
+    --reason <原因>              可选，取消原因
   resume <taskId> [选项]         恢复未完成任务
     --filter <模式>              unfinished | unverified | failed
   retry <taskId>                 仅重试可恢复失败项
@@ -181,6 +192,14 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
                     const { value, nextIndex } = extractOption(rest, i, '--output');
                     payload.output = value;
                     i = nextIndex;
+                } else if (tok === '--agent-id' || tok.startsWith('--agent-id=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--agent-id');
+                    payload.agentId = value;
+                    i = nextIndex;
+                } else if (tok === '--owner' || tok.startsWith('--owner=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--owner');
+                    payload.owner = value;
+                    i = nextIndex;
                 } else if (tok.startsWith('-')) {
                     throw new CliUsageError('download 包含不支持的选项');
                 } else if (!payload.url) {
@@ -222,6 +241,14 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
                     i = nextIndex;
                 } else if (tok === '--dry-run') {
                     payload.dryRun = true;
+                } else if (tok === '--agent-id' || tok.startsWith('--agent-id=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--agent-id');
+                    payload.agentId = value;
+                    i = nextIndex;
+                } else if (tok === '--owner' || tok.startsWith('--owner=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--owner');
+                    payload.owner = value;
+                    i = nextIndex;
                 } else if (tok.startsWith('-')) {
                     throw new CliUsageError('archive 包含不支持的选项');
                 } else if (!payload.input) {
@@ -334,6 +361,62 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
             return { kind: 'rpc', method: 'get_report', args: validated.data, json };
         }
 
+        case 'tasks': {
+            const payload: Record<string, unknown> = {};
+            for (let i = 0; i < rest.length; i++) {
+                const tok = rest[i];
+                if (tok === '--limit' || tok.startsWith('--limit=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--limit');
+                    payload.limit = parseIntArg('--limit', value);
+                    i = nextIndex;
+                } else if (tok === '--state' || tok.startsWith('--state=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--state');
+                    payload.state = value;
+                    i = nextIndex;
+                } else if (tok === '--agent-id' || tok.startsWith('--agent-id=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--agent-id');
+                    payload.agentId = value;
+                    i = nextIndex;
+                } else if (tok.startsWith('-')) {
+                    throw new CliUsageError('tasks 包含不支持的选项');
+                } else {
+                    throw new CliUsageError('tasks 不接受多余的位置参数');
+                }
+            }
+            const validated = ToolSchemas.list_tasks.safeParse(payload);
+            if (!validated.success) {
+                throw new CliUsageError(validated.error.issues[0]?.message || 'tasks 参数校验失败');
+            }
+            return { kind: 'rpc', method: 'list_tasks', args: validated.data, json };
+        }
+
+        case 'queue':
+            if (rest.length > 0) throw new CliUsageError('queue 不接受多余参数');
+            return { kind: 'rpc', method: 'get_queue', args: {}, json };
+
+        case 'cancel': {
+            const payload: Record<string, unknown> = {};
+            for (let i = 0; i < rest.length; i++) {
+                const tok = rest[i];
+                if (tok === '--reason' || tok.startsWith('--reason=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--reason');
+                    payload.reason = value;
+                    i = nextIndex;
+                } else if (tok.startsWith('-')) {
+                    throw new CliUsageError('cancel 包含不支持的选项');
+                } else if (!payload.taskId) {
+                    payload.taskId = tok;
+                } else {
+                    throw new CliUsageError('cancel 包含多余的位置参数');
+                }
+            }
+            const validated = ToolSchemas.cancel_task.safeParse(payload);
+            if (!validated.success) {
+                throw new CliUsageError(validated.error.issues[0]?.message || 'cancel 需要有效的 taskId');
+            }
+            return { kind: 'rpc', method: 'cancel_task', args: validated.data, json };
+        }
+
         default:
             throw new CliUsageError('未知命令（运行 jiancai --help 查看用法）');
     }
@@ -414,7 +497,7 @@ export async function runCli(
 
         if (parsed.kind === 'help') {
             if (parsed.json) {
-                io.stdout(JSON.stringify({ name: 'jiancai', version: CLI_VERSION, commands: ['start', 'stop', 'pair', 'unpair', 'mcp', 'status', 'download', 'archive', 'task', 'resume', 'retry', 'report'] }));
+                io.stdout(JSON.stringify({ name: 'jiancai', version: CLI_VERSION, commands: ['start', 'stop', 'pair', 'unpair', 'mcp', 'status', 'download', 'archive', 'task', 'tasks', 'queue', 'cancel', 'resume', 'retry', 'report'] }));
             } else {
                 io.stdout(HELP_TEXT.trimEnd());
             }
@@ -448,12 +531,11 @@ export async function runCli(
         }
         return 0;
     } catch (err: any) {
-        const code = typeof err?.code === 'string' ? err.code : 'error';
-        const message = redactSecrets(err instanceof Error ? err.message : String(err));
+        const safe = safeError(err, 'error');
         if (wantsJson) {
-            io.stderr(JSON.stringify({ ok: false, error: { code, message } }));
+            io.stderr(JSON.stringify({ ok: false, error: { code: safe.code, message: safe.message } }));
         } else {
-            io.stderr(`错误 [${code}]: ${message}`);
+            io.stderr(`错误 [${safe.code}]: ${safe.message}`);
         }
         return 1;
     }

@@ -1,6 +1,6 @@
-# 简采本机归档桥接（jiancai-bridge v0.4.0）
+# 简采本机归档桥接（jiancai-bridge v0.4.1）
 
-`bridge` 是简采 0.4.0 的本机归档组件，提供 **CLI 命令行**、**本机后台服务** 与 **MCP 工具接口**，用于将小红书与抖音视频批量下载、解码验收、去重复用并归档为结构化目录与报告。
+`bridge` 是简采 0.4.1 的本机归档组件，提供 **CLI 命令行**、**本机后台服务** 与 **MCP 工具接口**，用于将小红书与抖音视频批量下载、解码验收、去重复用并归档为结构化目录与报告。
 
 ---
 
@@ -8,7 +8,7 @@
 
 - **Node.js**：`>= 22.14.0`
 - **FFmpeg / FFprobe**：已加入系统 `PATH`，或在配置文件中显式指定可执行文件路径（缺失时成片会被标记为 `unverified`）
-- **简采浏览器扩展**：0.4.0 及以上版本（用于配对后的受控补链与页面解析）
+- **简采浏览器扩展**：0.4.1 及以上版本（用于配对后的受控补链与页面解析）
 
 ---
 
@@ -123,6 +123,9 @@ jiancai stop
 | `jiancai resume <ID>` | 恢复未完成任务（可选 `--filter unfinished\|unverified\|failed`） | `jiancai resume demo-01 --filter unverified` |
 | `jiancai retry <ID>` | 仅重试可恢复失败项（已有成功项先验文件与哈希） | `jiancai retry demo-01` |
 | `jiancai report <ID>` | 查看统计、索引与失败清单路径，支持 `--offset` / `--limit` 分页 | `jiancai report demo-01 --offset 0 --limit 20` |
+| `jiancai tasks` | 列出任务，可按状态、Agent 和数量过滤 | `jiancai tasks --state running --json` |
+| `jiancai queue` | 查看活动任务、队列和浏览器租约 | `jiancai queue --json` |
+| `jiancai cancel <ID>` | 安全取消排队、运行中或暂停任务 | `jiancai cancel demo-01 --reason "用户停止"` |
 
 常用选项示例：
 
@@ -143,7 +146,7 @@ jiancai download --output single --source-ref sample-dy --expected-id 1234567890
 
 ## 6. 临时 MCP 配置
 
-`bridge` 提供 7 个受控 MCP 工具：
+`bridge` 提供 10 个受控 MCP 工具：
 - `jiancai_status`
 - `download_video`
 - `archive_excel`
@@ -151,6 +154,9 @@ jiancai download --output single --source-ref sample-dy --expected-id 1234567890
 - `resume_task`
 - `retry_failed`
 - `get_report`
+- `list_tasks`
+- `get_queue`
+- `cancel_task`
 
 在支持 stdio MCP 的客户端（如 Claude Desktop、Codex 等）中添加如下临时配置（将路径替换为本机实际路径）：
 
