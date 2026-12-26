@@ -88,7 +88,7 @@ function createTestArchive(options: {
             });
         },
         parseSource(text: string, expectedId?: string): Row {
-            const isDy = text.includes('douyin.com');
+            const isDy = /(?:douyin\.com|iesdouyin\.com)/.test(text);
             const idMatch = isDy ? /\/video\/(\d+)/.exec(text) : /\/explore\/([A-Za-z0-9]+)/.exec(text);
             const id = expectedId ?? idMatch?.[1];
             return {
@@ -411,6 +411,81 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
             }),
             (err: { code?: string }) => err.code === 'id_conflict',
         );
+    });
+
+    it('canonicalizes a Douyin short link before creating a task and deduplicates the canonical task identity', async () => {
+        const caseDir = path.join(tmpRoot, 'case-short-link-submit');
+        const home = path.join(caseDir, 'home');
+        const output = path.join(caseDir, 'output');
+        await fsp.mkdir(home, { recursive: true });
+        await fsp.mkdir(output, { recursive: true });
+        await fsp.writeFile(path.join(home, 'config.json'), JSON.stringify({
+            inputs: [],
+            outputs: { default: output },
+            port: 0,
+        } satisfies Config));
+
+        const canonicalId = '7123456789012345678';
+        const shortLink = 'https://v.douyin.com/abc123/';
+        const secondShortLink = 'https://v.douyin.com/xyz789/';
+        const archive = createTestArchive({ rowsByFile: new Map() });
+        const d = await createDaemon({
+            home,
+            port: 0,
+            archive,
+            backoffBaseMs: 5,
+            fetchFn: async (input) => {
+                const url = String(input);
+                if (url.includes('v.douyin.com')) {
+                    return new Response(null, {
+                        status: 302,
+                        headers: { location: `https://www.iesdouyin.com/share/video/${canonicalId}/` },
+                    });
+                }
+                if (url.includes('iesdouyin.com')) return new Response('', { status: 200 });
+                if (url.includes('short-fixed.mp4')) {
+                    return new Response(realMp4A, { status: 200, headers: { 'content-length': String(realMp4A.length) } });
+                }
+                return new Response('unexpected', { status: 404 });
+            },
+        });
+        let ws: WebSocket | null = null;
+        try {
+            const pair = await call('pair', {}, { home });
+            ws = await attachMockChrome(d.wsPort, pair.secret, (msg, sock) => {
+                assert.equal(msg.page, `https://www.douyin.com/video/${canonicalId}`);
+                sock.send(JSON.stringify({
+                    type: 'sources',
+                    requestId: msg.requestId,
+                    taskId: msg.taskId,
+                    platform: msg.platform,
+                    expectedId: msg.expectedId,
+                    generation: msg.generation,
+                    tabId: 1,
+                    id: canonicalId,
+                    urls: ['https://v3-web.douyinvod.com/short-fixed.mp4'],
+                    title: 'Short Link Video',
+                    author: 'Tester',
+                }));
+            });
+
+            const submitted = await call('download_video', { url: shortLink }, { home });
+            let task = await call('get_task', { taskId: submitted.taskId }, { home });
+            for (let i = 0; i < 20 && (task.state === 'queued' || task.state === 'running'); i++) {
+                task = await call('get_task', { taskId: submitted.taskId, sinceRevision: task.revision, waitMs: 500 }, { home });
+            }
+            assert.equal(task.state, 'completed');
+            assert.equal(task.counts.downloaded, 1);
+            assert.equal(d.store.getItem(submitted.taskId, 0)?.entry.id, canonicalId);
+
+            const duplicate = await call('download_video', { url: secondShortLink }, { home });
+            assert.equal(duplicate.taskId, submitted.taskId);
+            assert.equal(duplicate.duplicate, true);
+            assert.equal(duplicate.dedupReason, 'dedup_key');
+        } finally {
+            ws?.close();
+            await d.stop();
+        }
     });
 
     it('handles dryRun, duplicate & concurrent submissions, batch conflict, crash-window reconciliation, and restart recovery', async () => {

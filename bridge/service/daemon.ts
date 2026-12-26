@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import type { Archive, Config, Entry, Method, Platform, Row } from '../contracts/index.js';
 import { PORT } from '../contracts/index.js';
-import type { FetchFn } from '../jobs/network.js';
+import { resolveShortLink, type FetchFn } from '../jobs/network.js';
 import { JobScheduler } from '../jobs/scheduler.js';
 import {
     BROWSER_RESOURCE,
@@ -33,6 +33,7 @@ import {
     resolveInputPath,
     resolveOutputDir,
     resolveSourceRef,
+    isSupportedShortLink,
     savePairing,
     sha256File,
     verifyAuthorizedTaskOutput,
@@ -706,8 +707,23 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                         const archive = await getArchive();
                         const { alias, dir: aliasRoot } = await resolveOutputDir(outputAlias, config, { create: false });
 
-                        const rawSource = sourceRef ? resolveSourceRef(sourceRef, config) : url!;
-                        const row = parseSourceStrict(archive, rawSource, expectedId);
+                        let rawSource = sourceRef ? resolveSourceRef(sourceRef, config) : url!;
+                        let row = parseSourceStrict(archive, rawSource, expectedId);
+                        if (row.page && isSupportedShortLink(row.page, row.platform)) {
+                            const resolved = await resolveShortLink(row.page, row.platform, row.id ?? expectedId, {
+                                fetchFn: options.fetchFn,
+                            });
+                            const original = row;
+                            rawSource = resolved.page;
+                            const canonical = parseSourceStrict(archive, rawSource, expectedId);
+                            row = {
+                                ...canonical,
+                                title: original.title || canonical.title,
+                                author: original.author || canonical.author,
+                                ...(original.duration !== undefined ? { duration: original.duration } : {}),
+                                ...(original.hasAudio !== undefined ? { hasAudio: original.hasAudio } : {}),
+                            };
+                        }
 
                         const dedupKey = computeDedupKey({
                             kind: 'download_video',
