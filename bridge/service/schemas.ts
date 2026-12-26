@@ -45,6 +45,16 @@ export const downloadVideoArgsSchema = z.object({
     { message: 'Provide exactly one of url or sourceRef' },
 );
 
+export const extractCommentsArgsSchema = z.object({
+    url: z.string().trim().min(1).max(4096),
+    expectedId: z.string().trim().min(1).max(64).optional(),
+    limit: z.number().int().positive().max(5000).optional(),
+    includeReplies: z.boolean().optional(),
+    output: safeAliasSchema.optional(),
+    agentId: safeActorSchema.optional(),
+    owner: safeActorSchema.optional(),
+}).strict();
+
 export const ALLOWED_SHEETS = ['小红书视频', '抖音视频'] as const;
 
 export const archiveExcelArgsSchema = z.object({
@@ -99,6 +109,7 @@ export const emptyArgsSchema = z.object({}).strict();
 export const methodSchemas = {
     jiancai_status: jiancaiStatusArgsSchema,
     download_video: downloadVideoArgsSchema,
+    extract_comments: extractCommentsArgsSchema,
     archive_excel: archiveExcelArgsSchema,
     get_task: getTaskArgsSchema,
     resume_task: resumeTaskArgsSchema,
@@ -117,6 +128,7 @@ export const ipcRequestSchema = z.object({
     method: z.enum([
         'jiancai_status',
         'download_video',
+        'extract_comments',
         'archive_excel',
         'get_task',
         'resume_task',
@@ -183,6 +195,27 @@ export const fromChromeSchema: z.ZodType<FromChrome> = z.discriminatedUnion('typ
         title: z.string().max(512),
         author: z.string().max(256),
         duration: z.number().nonnegative().max(86400).optional(),
+    }).strict(),
+    z.object({
+        ...boundFields,
+        type: z.literal('comment_chunk'),
+        id: z.string().min(1).max(64),
+        title: z.string().max(512),
+        author: z.string().max(256),
+        comments: z.array(z.object({
+            id: z.string().min(1).max(256),
+            workId: z.string().min(1).max(64),
+            text: z.string().max(20000),
+            authorId: z.string().max(256).optional(),
+            authorName: z.string().max(256).optional(),
+            createdAt: z.number().finite().optional(),
+            likes: z.number().finite().optional(),
+            replyCount: z.number().finite().optional(),
+            parentId: z.string().max(256).optional(),
+            ip: z.string().max(128).optional(),
+        }).strict()).max(200),
+        done: z.boolean(),
+        truncated: z.boolean(),
     }).strict(),
     z.object({
         ...boundFields,

@@ -5,6 +5,7 @@ export type TabTakenDetail = 'user_activated' | 'tab_closed' | 'tab_navigated' |
 export type ToolArgs = {
     jiancai_status: {};
     download_video: {url?: string; sourceRef?: string; expectedId?: string; output?: string; agentId?: string; owner?: string};
+    extract_comments: {url: string; expectedId?: string; limit?: number; includeReplies?: boolean; output?: string; agentId?: string; owner?: string};
     archive_excel: {input: string; sheets?: string[]; rows?: number[]; output?: string; dryRun?: boolean; agentId?: string; owner?: string};
     get_task: {taskId: string; sinceRevision?: number; waitMs?: number};
     resume_task: {taskId: string; filter?: 'unfinished' | 'unverified' | 'failed'};
@@ -56,13 +57,37 @@ export type FromService =
     | {type:'challenge'; nonce:string; proof:string}
     | {type:'ready'|'pong'}
     | Resolve
+    | (Binding & {type:'comments'; page:string; limit:number; includeReplies:boolean})
     | (Bound & {type:'fetch'; index:number})
     | (Binding & {type:'release'});
+
+export type CommentRecord = {
+    id: string;
+    workId: string;
+    text: string;
+    authorId?: string;
+    authorName?: string;
+    createdAt?: number;
+    likes?: number;
+    replyCount?: number;
+    parentId?: string;
+    ip?: string;
+};
+
+export type CommentReadResult = {
+    id: string;
+    title: string;
+    author: string;
+    comments: CommentRecord[];
+    truncated: boolean;
+};
+
 export type FromChrome =
     | {type:'hello'; nonce:string; version:string}
     | {type:'auth'; proof:string}
     | {type:'ping'}
     | (Bound & {type:'sources'; id:string; urls:string[]; title:string; author:string; duration?:number})
+    | (Bound & {type:'comment_chunk'; id:string; title:string; author:string; comments:CommentRecord[]; done:boolean; truncated:boolean})
     | (Bound & {type:'error'; reason:Failure; retryAfter?:number; detail?:TabTakenDetail})
     | (Bound & {type:'begin'; bytes?:number})
     | (Bound & {type:'end'; bytes:number});

@@ -5,7 +5,7 @@ import type { Method } from '../contracts/index.js';
 import { safeError } from '../service/security.js';
 import { methodSchemas as ToolSchemas } from '../service/schemas.js';
 
-export const CLI_VERSION = '0.4.1';
+export const CLI_VERSION = '0.4.2';
 
 export interface CliBridgeDeps {
     call(method: Method, args: Record<string, unknown>): Promise<any>;
@@ -46,6 +46,13 @@ const HELP_TEXT = `简采本机归档 CLI (jiancai v${CLI_VERSION})
     --output <别名>              输出批次目录别名（默认 default）
     --agent-id <ID>              可选，提交来源 Agent 标识
     --owner <所有者>             可选，任务所有者标识
+  comments <url> [选项]         提取作品评论文字并保存 JSON/CSV/Markdown
+    --limit <条数>               最多提取的评论数（默认 1000）
+    --no-replies                 不提取回复评论
+    --expected-id <ID>           预期作品 ID
+    --output <别名>              输出目录别名（默认 default）
+    --agent-id <ID>              可选，来源 Agent 标识
+    --owner <所有者>             可选，所有者标识
   archive --input <文件> [选项]  批量归档 Excel 清单中的小红书/抖音视频
     --input <文件>               授权目录内的 .xlsx 清单路径
     --sheets <表1,表2>           可选，指定工作表名（逗号分隔）
@@ -213,6 +220,47 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
                 throw new CliUsageError(validated.error.issues[0]?.message || 'download 参数校验失败');
             }
             return { kind: 'rpc', method: 'download_video', args: validated.data, json };
+        }
+
+        case 'comments': {
+            const payload: Record<string, unknown> = {};
+            for (let i = 0; i < rest.length; i++) {
+                const tok = rest[i];
+                if (tok === '--limit' || tok.startsWith('--limit=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--limit');
+                    payload.limit = parseIntArg('--limit', value);
+                    i = nextIndex;
+                } else if (tok === '--expected-id' || tok.startsWith('--expected-id=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--expected-id');
+                    payload.expectedId = value;
+                    i = nextIndex;
+                } else if (tok === '--output' || tok.startsWith('--output=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--output');
+                    payload.output = value;
+                    i = nextIndex;
+                } else if (tok === '--agent-id' || tok.startsWith('--agent-id=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--agent-id');
+                    payload.agentId = value;
+                    i = nextIndex;
+                } else if (tok === '--owner' || tok.startsWith('--owner=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--owner');
+                    payload.owner = value;
+                    i = nextIndex;
+                } else if (tok === '--no-replies') {
+                    payload.includeReplies = false;
+                } else if (tok.startsWith('-')) {
+                    throw new CliUsageError('comments 包含不支持的选项');
+                } else if (!payload.url) {
+                    payload.url = tok;
+                } else {
+                    throw new CliUsageError('comments 包含多余的位置参数');
+                }
+            }
+            const validated = ToolSchemas.extract_comments.safeParse(payload);
+            if (!validated.success) {
+                throw new CliUsageError(validated.error.issues[0]?.message || 'comments 参数校验失败');
+            }
+            return { kind: 'rpc', method: 'extract_comments', args: validated.data, json };
         }
 
         case 'archive': {
@@ -497,7 +545,7 @@ export async function runCli(
 
         if (parsed.kind === 'help') {
             if (parsed.json) {
-                io.stdout(JSON.stringify({ name: 'jiancai', version: CLI_VERSION, commands: ['start', 'stop', 'pair', 'unpair', 'mcp', 'status', 'download', 'archive', 'task', 'tasks', 'queue', 'cancel', 'resume', 'retry', 'report'] }));
+                io.stdout(JSON.stringify({ name: 'jiancai', version: CLI_VERSION, commands: ['start', 'stop', 'pair', 'unpair', 'mcp', 'status', 'download', 'comments', 'archive', 'task', 'tasks', 'queue', 'cancel', 'resume', 'retry', 'report'] }));
             } else {
                 io.stdout(HELP_TEXT.trimEnd());
             }

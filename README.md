@@ -9,7 +9,7 @@
 在原帖挑几张图存到同一文件夹，把素材和出处一起收进 Eagle，或把博主主页整理成选题表。<br>
 桌面版 Chrome 扩展 · 无需注册 · 支持本地下载和 Excel 导出
 
-**[下载 Chrome 稳定版 · v0.4.1](https://github.com/BYtheway1112/jiancai/releases/download/v0.4.1/jiancai-chrome-0.4.1.zip)**　·　[下载 macOS Bridge · v0.4.1](https://github.com/BYtheway1112/jiancai/releases/download/v0.4.1/jiancai-bridge-0.4.1.zip)　·　[安装与更新](#安装与更新)　·　[保存到哪里](#保存到哪里)　·　[最新版本](https://github.com/BYtheway1112/jiancai/releases/latest)
+**[下载 Chrome 稳定版 · v0.4.2](https://github.com/BYtheway1112/jiancai/releases/download/v0.4.2/jiancai-chrome-0.4.2.zip)**　·　[下载 macOS Bridge · v0.4.2](https://github.com/BYtheway1112/jiancai/releases/download/v0.4.2/jiancai-bridge-0.4.2.zip)　·　[安装与更新](#安装与更新)　·　[保存到哪里](#保存到哪里)　·　[最新版本](https://github.com/BYtheway1112/jiancai/releases/latest)
 
 </div>
 

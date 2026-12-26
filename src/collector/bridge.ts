@@ -35,6 +35,9 @@ const runtime = createBridgeRuntime({
         async create(opts) {
             return await browser.tabs.create(opts);
         },
+        async query() {
+            return await browser.tabs.query({});
+        },
         async get(tabId) {
             return await browser.tabs.get(tabId);
         },
@@ -58,6 +61,9 @@ const runtime = createBridgeRuntime({
     },
     readPage(tabId, id) {
         return sendMessage('archiveDetail', {id}, tabId);
+    },
+    readComments(tabId, id, page, limit, includeReplies) {
+        return sendMessage('archiveComments', {id, page, limit, includeReplies}, tabId);
     },
 });
 

@@ -2,13 +2,14 @@ import type { Archive } from '../contracts/index.js';
 import { readRows } from './excel.js';
 import { tools, verify } from './media.js';
 import { append, history, reports } from './reports.js';
-import { commit, directory, reusable } from './storage.js';
+import { commit, directory, reusable, ensureSafeRoot } from './storage.js';
 import { parseSource } from './url.js';
 
 export {
     append,
     commit,
     directory,
+    ensureSafeRoot,
     history,
     parseSource,
     readRows,

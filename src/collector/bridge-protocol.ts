@@ -1,4 +1,4 @@
-import type {Binding, Bound, Failure, FromChrome, FromService, Platform, Resolve, TabTakenDetail} from '../../bridge/contracts';
+import type {Binding, Bound, CommentReadResult, Failure, FromChrome, FromService, Platform, Resolve, TabTakenDetail} from '../../bridge/contracts';
 import {xhsVideoTracks, type XhsTrack} from './xhs-video';
 
 export function pageId(platform: Platform, page: string): string | undefined {
@@ -16,7 +16,7 @@ export function pageId(platform: Platform, page: string): string | undefined {
     } catch { return; }
 }
 
-export function validRequest(r: Resolve) {
+export function validRequest(r: Resolve | CommentRequest) {
     const id = typeof r.page === 'string' && r.page.length <= 16384 && pageId(r.platform, r.page);
     return !!id && (r.expectedId === id || r.expectedId === '') &&
         Number.isSafeInteger(r.generation) && r.generation >= 0 &&
@@ -58,9 +58,10 @@ export function classifyTabOwnership(
     platform: Platform,
     expectedId: string,
     tab?: { active: boolean; url?: string; pendingUrl?: string },
+    allowActive = false,
 ): TabOwnershipCheck {
     if (!tab) return { ok: false, reason: 'tab_taken', detail: 'tab_closed' };
-    if (tab.active) return { ok: false, reason: 'tab_taken', detail: 'user_activated' };
+    if (tab.active && !allowActive) return { ok: false, reason: 'tab_taken', detail: 'user_activated' };
     if (tab.pendingUrl && pageId(platform, tab.pendingUrl) !== expectedId) {
         const barrier = classifyUrlBarrier(tab.pendingUrl);
         return barrier ? { ok: false, reason: barrier } : { ok: false, reason: 'tab_taken', detail: 'tab_navigated' };
@@ -112,6 +113,7 @@ export type BridgeTab = { id?: number; windowId?: number; active: boolean; url?:
 export type PageReadResult =
     | { id: string; urls: string[]; title: string; author: string; duration?: number }
     | { reason: Failure };
+type CommentRequest = Extract<FromService, {type: 'comments'}>;
 
 export interface BridgeSocket {
     readonly readyState: number;
@@ -142,6 +144,7 @@ export interface BridgeEnv {
     };
     tabs: {
         create(opts: { url: string; active: boolean }): Promise<BridgeTab>;
+        query?(): Promise<BridgeTab[]>;
         get(tabId: number): Promise<BridgeTab>;
         remove(tabId: number): Promise<void>;
         onActivated(cb: (info: { tabId: number; windowId?: number }) => void): void;
@@ -152,6 +155,7 @@ export interface BridgeEnv {
         onRemoved?(cb: (windowId: number) => void): void;
     };
     readPage(tabId: number, id: string): Promise<PageReadResult | undefined>;
+    readComments?(tabId: number, id: string, page: string, limit: number, includeReplies: boolean): Promise<CommentReadResult | {reason: Failure} | undefined>;
     pollIntervalMs?: number;
     maxPollRounds?: number;
     initialLoadWaitRounds?: number;
@@ -207,13 +211,21 @@ export function createBridgeRuntime(env: BridgeEnv) {
         private reading = false;
         private resolved = false;
         private disposed = false;
+        private keepTab = false;
         private refreshVersion = 0;
         private refreshCount = 0;
         private reloading = false;
         private id: string;
         private timeout = setTimeout(() => this.fail('blocked_download'), resolveTimeoutMs);
 
-        constructor(private ws: BridgeSocket, readonly request: Resolve) {
+        // Comment extraction is read-only. Ego Lite may promote an agent-created
+        // background tab to the active tab while it hydrates the page, so keep
+        // the exact-page binding but allow that activation for comment jobs.
+        private allowActiveTab() {
+            return this.request.type === 'comments';
+        }
+
+        constructor(private ws: BridgeSocket, readonly request: Resolve | CommentRequest) {
             this.id = pageId(request.platform, request.page)!;
         }
 
@@ -234,9 +246,9 @@ export function createBridgeRuntime(env: BridgeEnv) {
             if (work === this) work = undefined;
             this.abort.abort();
             clearTimeout(this.timeout);
-            if (this.tab < 0 || keep) return;
+            if (this.tab < 0 || keep || this.keepTab) return;
             const tab = await env.tabs.get(this.tab).catch(() => undefined);
-            if (tab && classifyTabOwnership(this.request.platform, this.id, tab).ok) {
+            if (tab && classifyTabOwnership(this.request.platform, this.id, tab, this.allowActiveTab()).ok) {
                 await env.tabs.remove(this.tab).catch(() => {});
             }
         }
@@ -256,6 +268,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
 
         onActivated(tabId: number) {
             if (tabId !== this.tab || this.disposed) return;
+            if (this.allowActiveTab()) return;
             this.fail('tab_taken', undefined, 'user_activated');
         }
 
@@ -281,6 +294,12 @@ export function createBridgeRuntime(env: BridgeEnv) {
                     const barrier = classifyUrlBarrier(targetUrl);
                     return barrier ? this.fail(barrier) : this.fail('tab_taken', undefined, 'tab_navigated');
                 }
+                // Douyin may emit a same-page loading update while its comment
+                // panel or other data hydrates. The original extension reads
+                // comments in the current page and tolerates that update. Do
+                // the same here instead of discarding an otherwise valid
+                // comment result as a page refresh.
+                if (this.reading && this.request.type === 'comments') return;
                 if (this.resolved) {
                     return this.fail('tab_taken', undefined, 'page_refreshed');
                 }
@@ -297,14 +316,24 @@ export function createBridgeRuntime(env: BridgeEnv) {
             if (change.status === 'complete') {
                 this.reloading = false;
                 if (tab) {
-                    const check = classifyTabOwnership(this.request.platform, this.id, tab);
+                    const check = classifyTabOwnership(this.request.platform, this.id, tab, this.allowActiveTab());
                     if (!check.ok) return this.fail(check.reason, undefined, check.detail);
                 }
             }
         }
 
         async open() {
-            const tab = await env.tabs.create({url: this.request.page, active: false});
+            // Reuse an already-open exact work page for read-only comment jobs.
+            // Ego Lite keeps the user's authenticated page stable, while a
+            // newly-created tab may race content-script and scripting injection.
+            let tab: BridgeTab | undefined;
+            if (this.request.type === 'comments' && env.tabs.query) {
+                const tabs = await env.tabs.query().catch(() => []);
+                tab = tabs.find(candidate => candidate.id !== undefined &&
+                    classifyTabOwnership(this.request.platform, this.id, candidate, true).ok);
+                this.keepTab = !!tab;
+            }
+            if (!tab) tab = await env.tabs.create({url: this.request.page, active: this.allowActiveTab()});
             if (!tab.id) return this.fail('offline');
             this.tab = tab.id;
             this.windowId = tab.windowId;
@@ -314,20 +343,60 @@ export function createBridgeRuntime(env: BridgeEnv) {
                 if (work !== this || this.disposed) return;
                 const current = await env.tabs.get(this.tab).catch(() => undefined);
                 if (!current) return this.fail('tab_taken', undefined, 'tab_closed');
-                if (current.active) return this.fail('tab_taken', undefined, 'user_activated');
+                if (current.active && !this.allowActiveTab()) return this.fail('tab_taken', undefined, 'user_activated');
                 if (!current.url) continue;
-                const ownCheck = classifyTabOwnership(this.request.platform, this.id, current);
+                const ownCheck = classifyTabOwnership(this.request.platform, this.id, current, this.allowActiveTab());
                 if (!ownCheck.ok) return this.fail(ownCheck.reason, undefined, ownCheck.detail);
                 if (current.status === 'loading' && (this.reloading || i < initialLoadWaitRounds)) continue;
                 this.reloading = false;
                 const versionBefore = this.refreshVersion;
                 this.reading = true;
+                if (this.request.type === 'comments') {
+                    const result = env.readComments
+                        ? await env.readComments(this.tab, this.id, this.request.page, this.request.limit, this.request.includeReplies).catch(() => undefined)
+                        : undefined;
+                    if (work !== this || this.disposed) return;
+                    if (this.refreshVersion !== versionBefore) continue;
+                    const afterTab = await env.tabs.get(this.tab).catch(() => undefined);
+                    const afterCheck = classifyTabOwnership(this.request.platform, this.id, afterTab, this.allowActiveTab());
+                    if (!afterCheck.ok) return this.fail(afterCheck.reason, undefined, afterCheck.detail);
+                    if (!result) continue;
+                    if ('reason' in result) return this.fail(result.reason);
+                    this.resolved = true;
+                    clearTimeout(this.timeout);
+                    this.timeout = setTimeout(() => this.fail('blocked_download'), fetchTimeoutMs);
+                    const batches: CommentReadResult['comments'][] = [];
+                    let batch: CommentReadResult['comments'] = [];
+                    for (const item of result.comments) {
+                        const candidate = [...batch, item];
+                        if (batch.length > 0 && JSON.stringify(candidate).length > 48 * 1024) {
+                            batches.push(batch);
+                            batch = [item];
+                        } else {
+                            batch = candidate;
+                        }
+                    }
+                    if (batch.length || !batches.length) batches.push(batch);
+                    for (let i = 0; i < batches.length; i += 1) {
+                        this.send({
+                            type: 'comment_chunk',
+                            ...this.binding(),
+                            id: result.id,
+                            title: result.title.slice(0, 512),
+                            author: result.author.slice(0, 256),
+                            comments: batches[i],
+                            done: i === batches.length - 1,
+                            truncated: result.truncated,
+                        });
+                    }
+                    return;
+                }
                 const result = await env.readPage(this.tab, this.id).catch(() => undefined);
                 if (work !== this || this.disposed) return;
                 if (this.refreshVersion !== versionBefore) continue;
                 if (!result) continue;
                 const afterTab = await env.tabs.get(this.tab).catch(() => undefined);
-                const afterCheck = classifyTabOwnership(this.request.platform, this.id, afterTab);
+                const afterCheck = classifyTabOwnership(this.request.platform, this.id, afterTab, this.allowActiveTab());
                 if (!afterCheck.ok) return this.fail(afterCheck.reason, undefined, afterCheck.detail);
                 if (work !== this || this.disposed) return;
                 if ('reason' in result) return this.fail(result.reason);
@@ -505,7 +574,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
                 last = now();
                 return;
             }
-            if (cmd.type === 'resolve') {
+            if (cmd.type === 'resolve' || cmd.type === 'comments') {
                 if (!validRequest(cmd)) return ws.close();
                 void work?.dispose(false);
                 const job = work = new PageJob(ws, cmd);

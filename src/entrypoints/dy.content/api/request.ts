@@ -9,12 +9,13 @@ import axios, { AxiosError, AxiosHeaders, AxiosPromise, AxiosResponse, InternalA
 import Bowser from "bowser";
 
 const adapter = async (config: InternalAxiosRequestConfig): AxiosPromise => {
+    const normalizedHeaders = AxiosHeaders.from(config.headers).normalize(true).toJSON() as Record<string, string>;
     const init: RequestInit = {
         method: (config.method ?? "GET").toUpperCase(),
-        headers: AxiosHeaders.from(config.headers).normalize(true),
-        body: config.data,
+        headers: normalizedHeaders,
         credentials: "include",
     };
+    if (config.data !== undefined) init.body = config.data;
     const data = await sendMessage("fetch", {
         ...init,
         url: axios.getUri(config),

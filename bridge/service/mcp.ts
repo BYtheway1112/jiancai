@@ -8,6 +8,7 @@ import {
     archiveExcelArgsSchema,
     cancelTaskArgsSchema,
     downloadVideoArgsSchema,
+    extractCommentsArgsSchema,
     getQueueArgsSchema,
     getReportArgsSchema,
     getTaskArgsSchema,
@@ -105,6 +106,21 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
             owner: safeActorSchema.optional(),
         },
         archiveExcelArgsSchema,
+    );
+
+    register(
+        'extract_comments',
+        'Read visible comment data from an authorized Xiaohongshu or Douyin work page through the paired browser, including comment text and optional replies, then save JSON and CSV files locally.',
+        {
+            url: z.string().trim().min(1).max(4096),
+            expectedId: z.string().trim().min(1).max(64).optional(),
+            limit: z.number().int().positive().max(5000).optional(),
+            includeReplies: z.boolean().optional(),
+            output: safeAliasSchema.optional(),
+            agentId: safeActorSchema.optional(),
+            owner: safeActorSchema.optional(),
+        },
+        extractCommentsArgsSchema,
     );
 
     register(

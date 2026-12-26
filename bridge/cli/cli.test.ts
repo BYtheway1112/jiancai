@@ -9,7 +9,7 @@ function createRecorder() {
     const err: string[] = [];
 
     const responses = new Map<Method, any>([
-        ['jiancai_status', { service: 'running', extension: 'connected', version: '0.4.1' }],
+        ['jiancai_status', { service: 'running', extension: 'connected', version: '0.4.2' }],
         ['download_video', { taskId: 'dl-01', state: 'queued', totalRows: 1 }],
         ['archive_excel', { taskId: 'demo-01', state: 'queued', totalRows: 5 }],
         ['get_task', { taskId: 'demo-01', state: 'running', completed: 2, totalRows: 5 }],

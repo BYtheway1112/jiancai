@@ -1,13 +1,272 @@
 import {browser} from "wxt/browser";
-import type {Failure, Platform} from '../../bridge/contracts';
-import {onMessage} from '../utils/messaging';
+import type {CommentReadResult, CommentRecord, Failure, Platform} from '../../bridge/contracts';
+import {onMessage, sendMessage} from '../utils/messaging';
 import {collect} from './platform';
 import {pageId, readVideoStaged, type PageReadResult} from './bridge-protocol';
 import {rpc} from './rpc';
 import {alternateVideos} from './xhs-video';
+import {getCommentPage, getCommentSubPage} from '../entrypoints/xhs.content/api/comment';
+import {getCommentList, getCommentReplyList} from '../entrypoints/dy.content/api/comment';
+
+function dyCommentParams(params: Record<string, unknown>): string {
+    const common: Record<string, unknown> = {
+        aid: 6383,
+        device_platform: 'webapp',
+        channel: 'channel_pc_web',
+        version_code: '170400',
+        update_version_code: '170400',
+        version_name: '17.4.0',
+        pc_client_type: 1,
+        pc_libra_divert: navigator.platform?.includes('Mac') ? 'Mac' : navigator.platform?.includes('Linux') ? 'Unix' : 'Windows',
+        support_dash: 1,
+        support_h265: 1,
+        cookie_enabled: true,
+        screen_width: screen.width,
+        screen_height: screen.height,
+        browser_language: navigator.language,
+        browser_platform: navigator.platform,
+        browser_online: navigator.onLine,
+        platform: 'PC',
+    };
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries({...common, ...params})) {
+        if (value !== undefined && value !== null) query.set(key, String(value));
+    }
+    return query.toString();
+}
+
+async function dyCommentRequestDirect(path: string, params: Record<string, unknown>): Promise<any> {
+    const response = await fetch(`https://www.douyin.com${path}?${dyCommentParams(params)}`, {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+    });
+    if (!response.ok) throw new Error(`抖音评论接口 HTTP ${response.status}`);
+    const data = await response.json();
+    if (!data || typeof data !== 'object' || Number(data.status_code) !== 0) throw new Error('抖音评论接口无响应');
+    return data;
+}
+
+async function dyCommentRequest(path: string, params: Record<string, unknown>, fallback: () => Promise<any>): Promise<any> {
+    try {
+        return await Promise.race([
+            dyCommentRequestDirect(path, params),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('抖音评论直连超时')), 12000)),
+        ]);
+    } catch {
+        return await fallback();
+    }
+}
+
+async function readDouyinCommentsFromDom(id: string, limit: number, includeReplies: boolean): Promise<CommentReadResult | undefined> {
+    if (includeReplies) return undefined;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+        const list = document.querySelector('[data-e2e="comment-list"]');
+        const items = Array.from(document.querySelectorAll<HTMLElement>('[data-e2e="comment-item"]'));
+        if (list && items.length) {
+            const max = Math.max(1, Math.min(5000, Math.floor(limit)));
+            const comments: CommentRecord[] = items.slice(0, max).map((item, index) => {
+                const authorLink = item.querySelector<HTMLAnchorElement>('a[href*="/user/"]');
+                const text = String(item.querySelector<HTMLElement>('.FduGc_lz, [class*="comment-content"]')?.textContent || '').trim();
+                const likes = Number(item.querySelector<HTMLElement>('.VpA2NKl1 span')?.textContent?.replace(/[^0-9]/g, '') || '');
+                const replyText = item.querySelector<HTMLElement>('.comment-reply-expand-btn')?.textContent || '';
+                const replyCount = Number(replyText.replace(/[^0-9]/g, ''));
+                const authorHref = authorLink?.getAttribute('href') || '';
+                const authorId = authorHref.split('/user/')[1]?.split(/[?#]/)[0];
+                return {
+                    id: `dom-${id}-${index}`,
+                    workId: id,
+                    text,
+                    ...(authorId ? {authorId} : {}),
+                    ...(authorLink?.textContent?.trim() ? {authorName: authorLink.textContent.trim()} : {}),
+                    ...(Number.isFinite(likes) ? {likes} : {}),
+                    ...(Number.isFinite(replyCount) && replyCount > 0 ? {replyCount} : {}),
+                };
+            }).filter(comment => comment.text);
+            if (comments.length) {
+                return {
+                    id,
+                    title: String(document.querySelector('h1')?.textContent || '').trim(),
+                    author: String(document.querySelector('a[href*="/user/"]')?.textContent || '').trim(),
+                    comments,
+                    truncated: items.length >= max,
+                };
+            }
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    return undefined;
+}
 
 export type ReadResult = PageReadResult;
 export {readVideoStaged};
+
+function asNumber(value: unknown): number | undefined {
+    const n = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(n) ? n : undefined;
+}
+
+function xhsCommentRecord(comment: any, workId: string, parentId?: string): CommentRecord {
+    return {
+        id: String(comment.id),
+        workId,
+        text: String(comment.content || ''),
+        ...(comment.user_info?.user_id ? {authorId: String(comment.user_info.user_id)} : {}),
+        ...(comment.user_info?.nickname ? {authorName: String(comment.user_info.nickname)} : {}),
+        ...(asNumber(comment.create_time) !== undefined ? {createdAt: asNumber(comment.create_time)} : {}),
+        ...(asNumber(comment.like_count) !== undefined ? {likes: asNumber(comment.like_count)} : {}),
+        ...(asNumber(comment.sub_comment_count) !== undefined ? {replyCount: asNumber(comment.sub_comment_count)} : {}),
+        ...(parentId ? {parentId} : {}),
+        ...(comment.ip_location ? {ip: String(comment.ip_location)} : {}),
+    };
+}
+
+function dyCommentRecord(comment: any, workId: string, parentId?: string): CommentRecord {
+    return {
+        id: String(comment.cid),
+        workId,
+        text: String(comment.text || ''),
+        ...(comment.user?.uid ? {authorId: String(comment.user.uid)} : {}),
+        ...(comment.user?.nickname ? {authorName: String(comment.user.nickname)} : {}),
+        ...(asNumber(comment.create_time) !== undefined ? {createdAt: asNumber(comment.create_time)! * 1000} : {}),
+        ...(asNumber(comment.digg_count) !== undefined ? {likes: asNumber(comment.digg_count)} : {}),
+        ...(asNumber(comment.reply_comment_total) !== undefined ? {replyCount: asNumber(comment.reply_comment_total)} : {}),
+        ...(parentId ? {parentId} : {}),
+        ...(comment.ip_label ? {ip: String(comment.ip_label)} : {}),
+    };
+}
+
+async function readCommentsFromPage(
+    platform: Platform,
+    id: string,
+    href: string,
+    limit: number,
+    includeReplies: boolean,
+): Promise<CommentReadResult | {reason: Failure}> {
+    const barrierReason = barrier();
+    if (barrierReason) return {reason: barrierReason};
+    const max = Math.max(1, Math.min(5000, Math.floor(limit)));
+    const comments: CommentRecord[] = [];
+    let title = '';
+    let author = '';
+
+    if (platform === 'xhs') {
+        let snapshot: any;
+        try { snapshot = await rpc('snapshot'); } catch { snapshot = undefined; }
+        const raw = snapshot?.[id]?.note || snapshot?.[id]?.note_card || snapshot?.[id]?.noteCard;
+        title = String(raw?.title || raw?.desc || '');
+        author = String(raw?.user?.nickname || '');
+        const u = new URL(href);
+        const token = u.searchParams.get('xsec_token') || raw?.xsec_token || raw?.xsecToken || '';
+        const root: any[] = [];
+        let cursor = '';
+        const seen = new Set<string>();
+        while (comments.length < max) {
+            if (seen.has(String(cursor))) break;
+            seen.add(String(cursor));
+            const page = await getCommentPage({
+                note_id: id,
+                cursor,
+                xsec_token: token,
+                top_comment_id: '',
+                image_formats: 'jpg,webp,avif',
+            });
+            if (!page?.comments?.length) break;
+            root.push(...page.comments);
+            if (!page.has_more || !page.cursor) break;
+            cursor = page.cursor;
+        }
+        for (const comment of root) {
+            if (comments.length >= max) break;
+            comments.push(xhsCommentRecord(comment, id));
+            if (!includeReplies) continue;
+            const inline = Array.isArray(comment.sub_comments) ? comment.sub_comments : [];
+            for (const reply of inline) {
+                if (comments.length >= max) break;
+                comments.push(xhsCommentRecord(reply, id, String(comment.id)));
+            }
+            let subCursor = String(comment.sub_comment_cursor || '');
+            const subSeen = new Set<string>();
+            while (comment.sub_comment_has_more && comments.length < max) {
+                if (subSeen.has(subCursor)) break;
+                subSeen.add(subCursor);
+                const page = await getCommentSubPage({
+                    note_id: id,
+                    xsec_token: token,
+                    root_comment_id: String(comment.id),
+                    num: Math.min(20, max - comments.length),
+                    cursor: subCursor,
+                    image_formats: 'jpg,webp,avif',
+                    top_comment_id: '',
+                });
+                for (const reply of page?.comments || []) {
+                    if (comments.length >= max) break;
+                    comments.push(xhsCommentRecord(reply, id, String(comment.id)));
+                }
+                if (!page?.has_more || !page.cursor) break;
+                subCursor = page.cursor;
+            }
+        }
+        return {id, title, author, comments, truncated: comments.length >= max};
+    }
+
+    // Comment extraction should not depend on the separate work-detail collector.
+    // That collector can wait on a player/detail request which is unrelated to the
+    // comment endpoint. The visible page already contains enough metadata for the
+    // local archive, so prefer DOM text and keep the comment request independent.
+    title = String(document.querySelector('h1')?.textContent || '').trim();
+    author = String(document.querySelector('a[href*="/user/"]')?.textContent || '').trim();
+    const domResult = await readDouyinCommentsFromDom(id, limit, includeReplies);
+    if (domResult) return domResult;
+    let cursor = 0;
+    const seen = new Set<string>();
+    const roots: any[] = [];
+    while (comments.length < max) {
+        if (seen.has(String(cursor))) break;
+        seen.add(String(cursor));
+        const commentParams = {
+            aweme_id: id,
+            cursor,
+            count: Math.min(20, max - comments.length),
+            item_type: 0,
+        };
+        const page = await dyCommentRequest('/aweme/v1/web/comment/list/', commentParams, () => getCommentList(commentParams));
+        if (!page?.comments?.length) break;
+        roots.push(...page.comments);
+        if (!page.has_more) break;
+        cursor = page.cursor;
+    }
+    for (const comment of roots) {
+        if (comments.length >= max) break;
+        comments.push(dyCommentRecord(comment, id));
+        if (!includeReplies) continue;
+        for (const reply of comment.reply_comment || []) {
+            if (comments.length >= max) break;
+            comments.push(dyCommentRecord(reply, id, String(comment.cid)));
+        }
+        let replyCursor = 0;
+        const replySeen = new Set<string>();
+        while (Number(comment.reply_comment_total || 0) > 0 && comments.length < max) {
+            if (replySeen.has(String(replyCursor))) break;
+            replySeen.add(String(replyCursor));
+            const replyParams = {
+                item_id: id,
+                comment_id: String(comment.cid),
+                cursor: replyCursor,
+                count: Math.min(20, max - comments.length),
+                item_type: 0,
+            };
+            const page = await dyCommentRequest('/aweme/v1/web/comment/list/reply/', replyParams, () => getCommentReplyList(replyParams));
+            for (const reply of page?.comments || []) {
+                if (comments.length >= max) break;
+                if (!comments.some(item => item.id === String(reply.cid))) comments.push(dyCommentRecord(reply, id, String(comment.cid)));
+            }
+            if (!page?.has_more) break;
+            replyCursor = page.cursor;
+        }
+    }
+    return {id, title, author, comments, truncated: comments.length >= max};
+}
 
 function barrier(): Failure | undefined {
     const text = document.querySelector('[role="dialog"], .login-container, .login-modal, .verify-dialog')?.textContent || '';
@@ -21,8 +280,27 @@ function barrier(): Failure | undefined {
 }
 
 export function registerArchiveReader(platform: Platform) {
+    // Comment extraction uses the browser-native message channel. Ego Lite's
+    // webext-core wrapper can lose the response for background-created tabs,
+    // while the native runtime channel reliably carries the async result.
+    browser.runtime.onMessage.addListener((message: any) => {
+        if (message?.type !== 'jiancai_archive_comments_start') return;
+        const data = message.data;
+        if (!data || platform !== 'dy' || pageId(platform, location.href) !== data.id) return {accepted: false};
+        const key = String(data.key || `${data.id}:${data.limit}:${data.includeReplies ? 1 : 0}`);
+        const marker = 'data-jiancai-comment-read';
+        const current = document.documentElement.getAttribute(marker);
+        if (current) {
+            try { if (JSON.parse(current).key === key) return {accepted: true}; } catch { /* replace invalid state */ }
+        }
+        document.documentElement.setAttribute(marker, JSON.stringify({key, status: 'pending'}));
+        void readCommentsFromPage(platform, data.id, data.page || location.href, data.limit, data.includeReplies)
+            .then(result => document.documentElement.setAttribute(marker, JSON.stringify({key, status: 'done', result})))
+            .catch(error => document.documentElement.setAttribute(marker, JSON.stringify({key, status: 'error', error: String(error?.message || error)})));
+        return {accepted: true};
+    });
     onMessage('archiveDetail', async ({data, sender}): Promise<ReadResult> => {
-        if (sender.id !== browser.runtime.id || sender.tab || pageId(platform, location.href) !== data.id)
+        if ((sender.id && sender.id !== browser.runtime.id) || pageId(platform, location.href) !== data.id)
             return {reason: 'id_conflict'};
         const reason = barrier();
         if (reason) return {reason};
@@ -33,6 +311,15 @@ export function registerArchiveReader(platform: Platform) {
             readXhsAlternate: (id, href) => alternateVideos(id, href),
             readDouyinPost: (id, href) => collect({platform: 'dy', id, href, kind: 'post'}, undefined, true),
         }).catch(() => ({reason: barrier() || 'blocked_download' as const}));
+        if (pageId(platform, location.href) !== data.id) return {reason: 'id_conflict'};
+        return result;
+    });
+    onMessage('archiveComments', async ({data, sender}): Promise<CommentReadResult | {reason: Failure}> => {
+        if ((sender.id && sender.id !== browser.runtime.id) || pageId(platform, location.href) !== data.id)
+            return {reason: 'id_conflict'};
+        const result = await readCommentsFromPage(platform, data.id, data.page || location.href, data.limit, data.includeReplies)
+            .catch(() => ({reason: barrier() || 'blocked_download' as const}));
+        if ('reason' in result) return result;
         if (pageId(platform, location.href) !== data.id) return {reason: 'id_conflict'};
         return result;
     });

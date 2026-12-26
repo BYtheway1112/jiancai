@@ -7,6 +7,48 @@ import {
     safeImageDownloadFolderName,
     validateImageUrl,
 } from '@/utils/image-download';
+
+async function fetchInPage(tabId: number, data: RequestInit & {url: string}) {
+    const key = crypto.randomUUID();
+    const {url, ...init} = data;
+    await browser.scripting.executeScript({
+        target: {tabId},
+        world: 'MAIN',
+        func: (input: {key: string; url: string; init: RequestInit}) => {
+            const store = ((window as any).__jiancaiFetchResults ||= {}) as Record<string, any>;
+            store[input.key] = {status: 'pending'};
+            void window.fetch(input.url, input.init)
+                .then(async response => {
+                    const text = await response.text();
+                    let body: any = null;
+                    try { body = JSON.parse(text); } catch { /* keep null for non-JSON responses */ }
+                    store[input.key] = {status: 'done', ok: response.ok, httpStatus: response.status, body};
+                })
+                .catch(error => {
+                    store[input.key] = {status: 'error', error: String(error?.message || error)};
+                });
+        },
+        args: [{key, url, init}],
+    });
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+        const result = await browser.scripting.executeScript({
+            target: {tabId},
+            world: 'MAIN',
+            func: (requestKey: string) => {
+                const store = (window as any).__jiancaiFetchResults as Record<string, any> | undefined;
+                const value = store?.[requestKey];
+                if (value?.status === 'done' || value?.status === 'error') delete store?.[requestKey];
+                return value || null;
+            },
+            args: [key],
+        });
+        const state = result?.[0]?.result as any;
+        if (state?.status === 'done') return state.body;
+        if (state?.status === 'error') return null;
+        await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    return null;
+}
 /**
  * Copyright (c) Andy Zhou. (https://github.com/iszhouhua)
  *
@@ -25,16 +67,8 @@ export default defineBackground(() => {
     });
 
     onMessage('fetch', ({ data, sender }) => {
-        return browser.scripting.executeScript({
-            target: {
-                tabId: sender.tab?.id!
-            },
-            world: "MAIN",
-            // @ts-ignore
-            func: (data) => window.fetch(data.url, data).then(res => res.json()).catch(() => null),
-            args: [data]
-
-        }).then(res => res?.[0]?.result);
+        if (!sender.tab?.id) throw new Error('缺少抖音页面标签');
+        return fetchInPage(sender.tab.id, data);
     });
 
     // Some search results are served with a page-scoped signed request that the

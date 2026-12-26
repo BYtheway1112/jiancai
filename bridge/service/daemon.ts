@@ -42,6 +42,7 @@ import {
 } from './security.js';
 import { ChromeBridgeServer } from './ws.js';
 import { sanitizedPageUrl } from '../archive/url.js';
+import { ensureSafeRoot } from '../archive/index.js';
 
 const PERMANENT_FAILURES = new Set<string>([
     'deleted',
@@ -213,6 +214,53 @@ function normalizeSelection(sheets?: string[], rows?: number[]): { sheets?: stri
     if (sheets?.length && new Set(sheets).size === 1) out.sheets = [sheets[0]];
     if (rows?.length) out.rows = [...new Set(rows)].sort((a, b) => a - b);
     return out.sheets || out.rows ? out : undefined;
+}
+
+function csvCell(value: unknown): string {
+    const text = value === undefined || value === null ? '' : String(value);
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function commentCsv(result: {comments: Array<Record<string, unknown>>}): string {
+    const headers = ['评论ID', '作品ID', '评论内容', '用户ID', '用户名称', '评论时间', '点赞数', '回复数', '一级评论ID', 'IP地址'];
+    const rows = [headers, ...result.comments.map(comment => [
+        comment.id,
+        comment.workId,
+        comment.text,
+        comment.authorId,
+        comment.authorName,
+        comment.createdAt ? new Date(Number(comment.createdAt)).toISOString() : '',
+        comment.likes,
+        comment.replyCount,
+        comment.parentId,
+        comment.ip,
+    ])];
+    return rows.map(row => row.map(csvCell).join(',')).join('\n') + '\n';
+}
+
+function commentMarkdown(result: {platform: string; workId: string; title: string; author: string; comments: Array<Record<string, unknown>>; truncated: boolean}): string {
+    const lines = [
+        '# 评论区归档',
+        '',
+        `- 平台：${result.platform}`,
+        `- 作品 ID：${result.workId}`,
+        `- 标题：${result.title || '未取得'}`,
+        `- 作者：${result.author || '未取得'}`,
+        `- 评论数：${result.comments.length}${result.truncated ? '（达到本次上限）' : ''}`,
+        '',
+    ];
+    for (const [index, comment] of result.comments.entries()) {
+        const prefix = comment.parentId ? `回复 ${comment.parentId}` : '一级评论';
+        lines.push(`## ${index + 1}. ${prefix}`);
+        lines.push('');
+        lines.push(String(comment.text || ''));
+        lines.push('');
+        lines.push(`- 评论 ID：${comment.id}`);
+        if (comment.authorName) lines.push(`- 用户：${comment.authorName}`);
+        if (comment.likes !== undefined) lines.push(`- 点赞：${comment.likes}`);
+        lines.push('');
+    }
+    return lines.join('\n');
 }
 
 function parseSourceStrict(archive: Archive, rawSource: string, expectedId?: string): Row {
@@ -829,6 +877,77 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                             ...(duplicate ? { duplicate: true } : {}),
                         };
                     });
+                }
+
+                case 'extract_comments': {
+                    const rawUrl = String(args.url);
+                    const expectedId = typeof args.expectedId === 'string' ? args.expectedId : undefined;
+                    const limit = typeof args.limit === 'number' ? args.limit : 1000;
+                    const includeReplies = args.includeReplies !== false;
+                    const outputAlias = typeof args.output === 'string' ? args.output : undefined;
+                    const agentId = typeof args.agentId === 'string' ? args.agentId : undefined;
+                    const owner = typeof args.owner === 'string' ? args.owner : undefined;
+                    const config = await getConfig();
+                    const archive = await getArchive();
+                    let row = parseSourceStrict(archive, rawUrl, expectedId);
+                    if (row.page && isSupportedShortLink(row.page, row.platform)) {
+                        const resolved = await resolveShortLink(row.page, row.platform, row.id ?? expectedId, {
+                            fetchFn: options.fetchFn,
+                        });
+                        const original = row;
+                        const canonical = parseSourceStrict(archive, resolved.page, expectedId);
+                        row = {
+                            ...canonical,
+                            title: original.title || canonical.title,
+                            author: original.author || canonical.author,
+                        };
+                    }
+                    if (!row.id || !row.page) {
+                        throw new BridgeError('unsupported', '评论提取需要包含作品 ID 的平台作品链接');
+                    }
+                    const {alias, dir} = await resolveOutputDir(outputAlias, config, {create: true});
+                    const safeRoot = await ensureSafeRoot(dir);
+                    const commentDir = await ensureSafeRoot(path.join(safeRoot, '评论区'));
+                    const taskId = `comment-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+                    const result = await chrome!.extractComments({
+                        taskId,
+                        platform: row.platform,
+                        expectedId: row.id,
+                        page: row.page,
+                        limit,
+                        includeReplies,
+                    });
+                    const payload = {
+                        platform: row.platform,
+                        workId: row.id,
+                        page: row.page,
+                        title: result.title || row.title,
+                        author: result.author || row.author,
+                        comments: result.comments,
+                        truncated: result.truncated,
+                        extractedAt: new Date().toISOString(),
+                        ...(agentId ? {agentId} : {}),
+                        ...(owner ? {owner} : {}),
+                    };
+                    const stem = `${row.platform === 'xhs' ? '小红书' : '抖音'}-${row.id}-评论`;
+                    const jsonPath = path.join(commentDir, `${stem}.json`);
+                    const csvPath = path.join(commentDir, `${stem}.csv`);
+                    const mdPath = path.join(commentDir, `${stem}.md`);
+                    await fsp.writeFile(jsonPath, JSON.stringify(payload, null, 2) + '\n', {mode: 0o600});
+                    await fsp.writeFile(csvPath, commentCsv(payload as any), {mode: 0o600});
+                    await fsp.writeFile(mdPath, commentMarkdown(payload as any), {mode: 0o600});
+                    return {
+                        platform: row.platform,
+                        workId: row.id,
+                        title: payload.title,
+                        author: payload.author,
+                        count: payload.comments.length,
+                        truncated: payload.truncated,
+                        includeReplies,
+                        outputAlias: alias,
+                        outputDir: commentDir,
+                        files: {json: jsonPath, csv: csvPath, markdown: mdPath},
+                    };
                 }
 
                 case 'archive_excel': {

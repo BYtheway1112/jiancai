@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
-import type { Binding, Failure, FromChrome, FromService, Platform, TabTakenDetail } from '../contracts/index.js';
+import type { Binding, CommentReadResult, Failure, FromChrome, FromService, Platform, TabTakenDetail } from '../contracts/index.js';
 import { PORT } from '../contracts/index.js';
 import { fromChromeSchema } from './schemas.js';
 import {
@@ -82,6 +82,14 @@ type ActiveResolve = {
     reject: (err: Error) => void;
 };
 
+type ActiveComments = {
+    binding: Binding;
+    timer: NodeJS.Timeout;
+    result: CommentReadResult;
+    resolve: (result: CommentReadResult) => void;
+    reject: (err: Error) => void;
+};
+
 type ActiveFetch = {
     binding: Binding;
     tabId: number;
@@ -150,6 +158,7 @@ export class ChromeBridgeServer extends EventEmitter {
     private session: AuthSession | null = null;
     private readonly pendingSockets = new Set<WebSocket>();
     private activeResolve: ActiveResolve | null = null;
+    private activeComments: ActiveComments | null = null;
     private activeFetch: ActiveFetch | null = null;
     private busy = false;
     private generation = 0;
@@ -432,6 +441,12 @@ export class ChromeBridgeServer extends EventEmitter {
             clearTimeout(pending.timer);
             pending.reject(err);
         }
+        if (this.activeComments) {
+            const pending = this.activeComments;
+            this.activeComments = null;
+            clearTimeout(pending.timer);
+            pending.reject(err);
+        }
         if (this.activeFetch) {
             this.abortActiveFetch(err);
         }
@@ -515,6 +530,22 @@ export class ChromeBridgeServer extends EventEmitter {
             return;
         }
 
+        if (msg.type === 'comment_chunk') {
+            if (!this.activeComments || !bindingMatches(this.activeComments.binding, msg)) return;
+            this.activeComments.result.id = msg.id;
+            this.activeComments.result.title = msg.title;
+            this.activeComments.result.author = msg.author;
+            this.activeComments.result.comments.push(...msg.comments);
+            this.activeComments.result.truncated = msg.truncated;
+            if (msg.done) {
+                const pending = this.activeComments;
+                this.activeComments = null;
+                clearTimeout(pending.timer);
+                pending.resolve(pending.result);
+            }
+            return;
+        }
+
         if (msg.type === 'error') {
             if (this.activeFetch && bindingMatches(this.activeFetch.binding, msg) && this.activeFetch.tabId === msg.tabId) {
                 this.abortActiveFetch(new ChromeRequestError(msg.reason, `Chrome fetch error: ${msg.reason}`, {
@@ -529,6 +560,17 @@ export class ChromeBridgeServer extends EventEmitter {
                 this.activeResolve = null;
                 clearTimeout(req.timer);
                 req.reject(new ChromeRequestError(msg.reason, `Chrome resolve error: ${msg.reason}`, {
+                    retryAfter: msg.retryAfter,
+                    tabId: msg.tabId,
+                    detail: msg.detail,
+                }));
+                return;
+            }
+            if (this.activeComments && bindingMatches(this.activeComments.binding, msg)) {
+                const pending = this.activeComments;
+                this.activeComments = null;
+                clearTimeout(pending.timer);
+                pending.reject(new ChromeRequestError(msg.reason, `Chrome comment extraction error: ${msg.reason}`, {
                     retryAfter: msg.retryAfter,
                     tabId: msg.tabId,
                     detail: msg.detail,
@@ -697,6 +739,65 @@ export class ChromeBridgeServer extends EventEmitter {
                 return this.performFetch(binding, resolved.tabId, index, partPath);
             };
             return await fn(resolved, fetchIndexToPart);
+        } finally {
+            this.sendRelease(binding);
+            this.busy = false;
+        }
+    }
+
+    async extractComments(params: {
+        taskId: string;
+        platform: Platform;
+        expectedId: string;
+        page: string;
+        limit: number;
+        includeReplies: boolean;
+    }): Promise<CommentReadResult> {
+        if (!isAllowedPageUrl(params.page, params.platform)) {
+            throw new BridgeError('invalid_page', 'Page URL is outside allowed platform boundaries');
+        }
+        if (!this.connected || !this.session) {
+            throw new ChromeRequestError('offline', 'Chrome extension is offline');
+        }
+        if (this.busy) {
+            throw new BridgeError('chrome_busy', 'Another Chrome request is already in progress');
+        }
+
+        this.busy = true;
+        this.generation += 1;
+        const binding: Binding = {
+            requestId: crypto.randomUUID(),
+            taskId: params.taskId,
+            platform: params.platform,
+            expectedId: params.expectedId,
+            generation: this.generation,
+        };
+        try {
+            const ws = this.session.ws;
+            const timeoutMs = this.options.resolveTimeoutMs ?? DEFAULT_RESOLVE_TIMEOUT_MS;
+            return await new Promise<CommentReadResult>((resolve, reject) => {
+                const timer = setTimeout(() => {
+                    if (this.activeComments?.binding.requestId === binding.requestId) {
+                        this.activeComments = null;
+                        reject(new ChromeRequestError('blocked_download', 'Chrome comment extraction timed out'));
+                    }
+                }, Math.max(timeoutMs, 120_000));
+                timer.unref?.();
+                this.activeComments = {
+                    binding,
+                    timer,
+                    result: {id: params.expectedId, title: '', author: '', comments: [], truncated: false},
+                    resolve,
+                    reject,
+                };
+                this.sendJson(ws, {
+                    ...binding,
+                    type: 'comments',
+                    page: params.page,
+                    limit: Math.max(1, Math.min(5000, Math.floor(params.limit))),
+                    includeReplies: params.includeReplies,
+                });
+            });
         } finally {
             this.sendRelease(binding);
             this.busy = false;

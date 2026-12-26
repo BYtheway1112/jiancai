@@ -93,7 +93,7 @@ async function connectAndAuth(port: number, origin: string, secret: string): Pro
     });
 
     const clientNonce = generateNonce();
-    ws.send(JSON.stringify({ type: 'hello', nonce: clientNonce, version: '0.4.1' }));
+    ws.send(JSON.stringify({ type: 'hello', nonce: clientNonce, version: '0.4.2' }));
 
     const challenge = await new Promise<{ type: 'challenge'; nonce: string; proof: string }>((resolve, reject) => {
         ws.once('message', data => resolve(JSON.parse(data.toString())));
@@ -215,7 +215,7 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
                 headers: { Origin: `chrome-extension://${EXT_A}` },
             });
             await new Promise<void>(r => ws.once('open', () => r()));
-            ws.send(JSON.stringify({ type: 'hello', nonce: generateNonce(), version: '0.4.1' }));
+            ws.send(JSON.stringify({ type: 'hello', nonce: generateNonce(), version: '0.4.2' }));
             await new Promise<void>(r => ws.once('message', () => r())); // challenge
             ws.send(JSON.stringify({ type: 'auth', proof: 'f'.repeat(64) }));
             await new Promise<void>((resolve, reject) => {
@@ -444,7 +444,7 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
         );
     });
 
-    it('exposes the 10 MCP tools, validates schemas (including list_tasks/get_queue/cancel_task), and closing MCP adapter does NOT kill daemon', async () => {
+    it('exposes the 11 MCP tools, validates schemas (including list_tasks/get_queue/cancel_task), and closing MCP adapter does NOT kill daemon', async () => {
         const mcpServer = createMcpServer((method, args) => call(method, args, { home: homeDir }));
         const client = new Client({ name: 'test-agent', version: '1.0.0' });
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -460,6 +460,7 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
             'archive_excel',
             'cancel_task',
             'download_video',
+            'extract_comments',
             'get_queue',
             'get_report',
             'get_task',
@@ -495,6 +496,8 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
         // Invalid tool inputs return safe errors
         const badRes = await client.callTool({ name: 'download_video', arguments: {} });
         assert.equal(badRes.isError, true);
+        const badCommentsRes = await client.callTool({ name: 'extract_comments', arguments: {} });
+        assert.equal(badCommentsRes.isError, true);
         const badActorRes = await client.callTool({
             name: 'download_video',
             arguments: { url: 'https://www.douyin.com/video/7123456789012345678', agentId: 'bad agent/id?token=1' },

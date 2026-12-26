@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
 import {test} from 'node:test';
-import type {FromChrome, FromService, Resolve} from '../bridge/contracts';
+import type {CommentReadResult, FromChrome, FromService, Resolve} from '../bridge/contracts';
 import {
     backoffDelay,
     createBridgeRuntime,
@@ -84,6 +84,7 @@ class FakeSocket implements BridgeSocket {
 function createHarness(options?: {
     pair?: BridgePair;
     readPage?: (tabId: number, id: string) => Promise<PageReadResult | undefined>;
+    readComments?: (tabId: number, id: string, page: string, limit: number, includeReplies: boolean) => Promise<CommentReadResult | {reason: any} | undefined>;
     fetchImpl?: (url: string, init: RequestInit) => Promise<Response>;
     pollIntervalMs?: number;
     maxPollRounds?: number;
@@ -157,6 +158,7 @@ function createHarness(options?: {
             author: 'author',
             duration: 12,
         })),
+        readComments: options?.readComments,
         pollIntervalMs: options?.pollIntervalMs ?? 5,
         maxPollRounds: options?.maxPollRounds ?? 25,
         initialLoadWaitRounds: options?.initialLoadWaitRounds ?? 2,
@@ -418,6 +420,40 @@ test('safe same-work refresh recovers and re-reads; refresh to another work paus
         assert.equal(err.detail, 'page_refreshed');
         h.runtime.stop();
     }
+});
+
+test('comment extraction tolerates same-work loading updates while preserving tab navigation barriers', async () => {
+    const commentRequest = {
+        type: 'comments' as const,
+        requestId: 'comment-r',
+        taskId: 'comment-t',
+        platform: 'dy' as const,
+        generation: 1,
+        expectedId: DY_ID,
+        page: DY_URL,
+        limit: 5,
+        includeReplies: false,
+    };
+    const h = createHarness({
+        readComments: async (_tabId, id) => {
+            h.triggerActivated(10);
+            h.triggerUpdated(10, {status: 'loading'}, {id: 10, active: false, url: DY_URL, status: 'loading'});
+            await sleep(12);
+            h.triggerUpdated(10, {status: 'complete'}, {id: 10, active: false, url: DY_URL, status: 'complete'});
+            return {id, title: 'comments', author: 'author', comments: [], truncated: false};
+        },
+    });
+    h.runtime.register();
+    await sleep(10);
+    await h.completeHandshake(h.sockets[0]);
+    h.sockets[0].emitJson(commentRequest);
+    await sleep(60);
+    const frames = h.sockets[0].jsonFrames();
+    const chunk = frames.find(f => f.type === 'comment_chunk');
+    assert.ok(chunk && chunk.type === 'comment_chunk');
+    assert.equal(chunk.done, true);
+    assert.equal(frames.some(f => f.type === 'error'), false);
+    h.runtime.stop();
 });
 
 test('reconnect uses capped backoff, single timer/socket, cleans up job on error/close, and isolates old socket', async () => {
