@@ -1,6 +1,7 @@
 import {browser} from 'wxt/browser';
 import {sendMessage} from '../utils/messaging';
 import {createBridgeRuntime, type BridgePair} from './bridge-protocol';
+import {Feishu, type Credentials} from './feishu';
 
 const runtime = createBridgeRuntime({
     version: browser.runtime.getManifest().version,
@@ -64,6 +65,18 @@ const runtime = createBridgeRuntime({
     },
     readComments(tabId, id, page, limit, includeReplies) {
         return sendMessage('archiveComments', {id, page, limit, includeReplies}, tabId);
+    },
+    readDiscover(tabId, page, kind, limit, since, until, keywords, contentType) {
+        return sendMessage('archiveDiscover', {page, kind, limit, since, until, keywords, contentType}, tabId)
+            .then(result => result && 'reason' in result ? undefined : result);
+    },
+    async syncComments(command) {
+        const stored = (await browser.storage.local.get(['credentials', 'targets']));
+        const credentials = stored.credentials as Credentials | undefined;
+        const target = (stored.targets as any[] | undefined)?.find(item => item.id === command.targetId);
+        if (!credentials?.appId || !credentials.secret) throw new Error('请先在采集列表设置中配置飞书应用');
+        if (!target) throw new Error('飞书目标表不存在，请先在扩展设置中配置并选择目标表');
+        return await (new Feishu(credentials)).syncCommentSnapshot(command.payload, target, {uploadFiles: command.uploadFiles});
     },
 });
 

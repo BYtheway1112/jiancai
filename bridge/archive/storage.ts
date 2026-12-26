@@ -120,14 +120,16 @@ export async function commit(root: string, part: string, row: Row, media: Media)
         requireFile: true,
     });
     const destDir = await directory(rootReal, row.platform);
-    const safeId = sanitizeIdForFile(row.id || row.key);
     const safeTitle = sanitizeTitle(row.title);
     const safeExt = assertAllowedExt(media.ext);
+    const safeId = sanitizeIdForFile(row.id || row.key);
+    const titleIsUsable = Boolean(row.title && row.title.trim() && safeTitle !== '无标题');
+    const baseName = titleIsUsable ? safeTitle : `${PLATFORM_DIR[row.platform]}-${safeId}`;
 
     let committedPath: string | undefined;
     for (let attempt = 1; attempt <= 1000; attempt++) {
         const suffix = attempt === 1 ? '' : `_${attempt}`;
-        const fileName = `${safeId}_${safeTitle}${suffix}.${safeExt}`;
+        const fileName = `${baseName}${suffix}.${safeExt}`;
         const candidate = path.join(destDir, fileName);
         try {
             await link(partReal, candidate);

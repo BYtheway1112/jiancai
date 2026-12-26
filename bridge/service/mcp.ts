@@ -8,6 +8,8 @@ import {
     archiveExcelArgsSchema,
     cancelTaskArgsSchema,
     createArchiveManifestArgsSchema,
+    discoverArchiveManifestArgsSchema,
+    syncCommentsFeishuArgsSchema,
     downloadVideoArgsSchema,
     extractCommentsArgsSchema,
     resumeCommentsArgsSchema,
@@ -289,6 +291,39 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
         'Create a safe, resumable local manifest for an explicitly supplied creator, collection, series or mixed URL list. It never opens a page or starts the 323-item historical task.',
         {urls: z.array(z.string().trim().min(1).max(4096)).min(1).max(5000), output: safeAliasSchema.optional(), kind: z.enum(['creator', 'collection', 'series', 'mixed']).optional(), title: z.string().trim().max(512).optional(), author: z.string().trim().max(256).optional(), agentId: safeActorSchema.optional(), owner: safeActorSchema.optional()},
         createArchiveManifestArgsSchema,
+    );
+
+    register(
+        'discover_archive_manifest',
+        'Open an authorized creator homepage, Douyin collection or series page through the paired browser, paginate a bounded set of works, apply optional filters, and write a resumable manifest. Discovery never starts downloads.',
+        {
+            url: z.string().trim().min(1).max(4096),
+            kind: z.enum(['creator', 'collection', 'series', 'mixed']).optional(),
+            limit: z.number().int().positive().max(5000).optional(),
+            since: z.number().int().nonnegative().optional(),
+            until: z.number().int().nonnegative().optional(),
+            keywords: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+            contentType: z.enum(['video', 'image']).optional(),
+            output: safeAliasSchema.optional(),
+            agentId: safeActorSchema.optional(),
+            owner: safeActorSchema.optional(),
+        },
+        discoverArchiveManifestArgsSchema,
+    );
+
+    register(
+        'sync_comments_feishu',
+        'Explicitly sync a local comment archive to a configured Feishu table. It writes comment counts, a bounded comment summary and detected links, with optional JSON/CSV/Markdown files as Feishu attachments. Ordinary video downloads never call this tool.',
+        {
+            input: z.string().trim().min(1).max(4096),
+            targetId: z.string().trim().min(1).max(256),
+            mode: z.enum(['summary', 'selected', 'files']).optional(),
+            maxComments: z.number().int().positive().max(500).optional(),
+            uploadFiles: z.boolean().optional(),
+            agentId: safeActorSchema.optional(),
+            owner: safeActorSchema.optional(),
+        },
+        syncCommentsFeishuArgsSchema,
     );
 
     return server;

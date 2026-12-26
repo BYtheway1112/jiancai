@@ -1,4 +1,4 @@
-import type {Binding, Bound, CommentReadResult, Failure, FromChrome, FromService, Platform, Resolve, TabTakenDetail} from '../../bridge/contracts';
+import type {Binding, Bound, CommentReadResult, DiscoverBinding, DiscoverReadResult, Failure, FromChrome, FromService, Platform, Resolve, TabTakenDetail} from '../../bridge/contracts';
 import {xhsVideoTracks, type XhsTrack} from './xhs-video';
 
 export function pageId(platform: Platform, page: string): string | undefined {
@@ -16,15 +16,17 @@ export function pageId(platform: Platform, page: string): string | undefined {
     } catch { return; }
 }
 
-export function validRequest(r: Resolve | CommentRequest) {
-    const id = typeof r.page === 'string' && r.page.length <= 16384 && pageId(r.platform, r.page);
-    return !!id && (r.expectedId === id || r.expectedId === '') &&
-        Number.isSafeInteger(r.generation) && r.generation >= 0 &&
+export function validRequest(r: Resolve | CommentRequest | DiscoverRequest) {
+    const page = typeof r.page === 'string' && r.page.length <= 16384 ? r.page : '';
+    const id = r.type === 'discover' ? page : pageId(r.platform, page);
+    const expectedOk = r.type === 'discover' ? true : (r.expectedId === id || r.expectedId === '');
+    return !!id && expectedOk && Number.isSafeInteger(r.generation) && r.generation >= 0 &&
         [r.taskId, r.requestId].every(k => typeof k === 'string' && /^[\w.-]{1,128}$/.test(k));
 }
 
-export function matches(a: Binding, b: Binding) {
-    return a.requestId === b.requestId && a.generation === b.generation && a.expectedId === b.expectedId &&
+export function matches(a: Binding | DiscoverBinding, b: Binding | DiscoverBinding) {
+    return a.requestId === b.requestId && a.generation === b.generation &&
+        ('expectedId' in a ? 'expectedId' in b && a.expectedId === b.expectedId : !('expectedId' in b)) &&
         a.platform === b.platform && a.taskId === b.taskId;
 }
 
@@ -114,6 +116,7 @@ export type PageReadResult =
     | { id: string; urls: string[]; title: string; author: string; duration?: number }
     | { reason: Failure };
 type CommentRequest = Extract<FromService, {type: 'comments'}>;
+type DiscoverRequest = Extract<FromService, {type: 'discover'}>;
 
 export interface BridgeSocket {
     readonly readyState: number;
@@ -156,6 +159,8 @@ export interface BridgeEnv {
     };
     readPage(tabId: number, id: string): Promise<PageReadResult | undefined>;
     readComments?(tabId: number, id: string, page: string, limit: number, includeReplies: boolean): Promise<CommentReadResult | {reason: Failure} | undefined>;
+    readDiscover?(tabId: number, page: string, kind: DiscoverRequest['kind'], limit: number, since?: number, until?: number, keywords?: string[], contentType?: 'video'|'image'): Promise<DiscoverReadResult | undefined>;
+    syncComments?(data: Extract<FromService, {type:'sync_comments'}>): Promise<Record<string, unknown>>;
     pollIntervalMs?: number;
     maxPollRounds?: number;
     initialLoadWaitRounds?: number;
@@ -222,15 +227,39 @@ export function createBridgeRuntime(env: BridgeEnv) {
         // background tab to the active tab while it hydrates the page, so keep
         // the exact-page binding but allow that activation for comment jobs.
         private allowActiveTab() {
-            return this.request.type === 'comments';
+            return this.request.type === 'comments' || this.request.type === 'discover';
         }
 
-        constructor(private ws: BridgeSocket, readonly request: Resolve | CommentRequest) {
-            this.id = pageId(request.platform, request.page)!;
+        private owns(tab?: BridgeTab) {
+            if (this.request.type !== 'discover') return classifyTabOwnership(this.request.platform, this.id, tab, this.allowActiveTab());
+            if (!tab) return {ok: false as const, reason: 'tab_taken' as const, detail: 'tab_closed' as const};
+            if (tab.active && !this.allowActiveTab()) return {ok: false as const, reason: 'tab_taken' as const, detail: 'user_activated' as const};
+            const samePage = (candidate?: string) => {
+                if (!candidate) return false;
+                try {
+                    const expected = new URL(this.request.page);
+                    const actual = new URL(candidate);
+                    return expected.protocol === actual.protocol && expected.hostname === actual.hostname && expected.pathname === actual.pathname;
+                } catch { return false; }
+            };
+            if (tab.pendingUrl && !samePage(tab.pendingUrl)) {
+                const barrier = classifyUrlBarrier(tab.pendingUrl);
+                return barrier ? {ok: false as const, reason: barrier} : {ok: false as const, reason: 'tab_taken' as const, detail: 'tab_navigated' as const};
+            }
+            if (!samePage(tab.url)) {
+                const barrier = classifyUrlBarrier(tab.url);
+                return barrier ? {ok: false as const, reason: barrier} : {ok: false as const, reason: 'tab_taken' as const, detail: 'tab_navigated' as const};
+            }
+            return {ok: true as const};
+        }
+
+        constructor(private ws: BridgeSocket, readonly request: Resolve | CommentRequest | DiscoverRequest) {
+            this.id = request.type === 'discover' ? '' : pageId(request.platform, request.page)!;
         }
 
         private binding(): Bound {
-            const {requestId, taskId, expectedId, platform, generation} = this.request;
+            const {requestId, taskId, platform, generation} = this.request;
+            const expectedId = 'expectedId' in this.request ? this.request.expectedId : '';
             return {requestId, taskId, expectedId, platform, generation, tabId: this.tab};
         }
 
@@ -248,7 +277,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
             clearTimeout(this.timeout);
             if (this.tab < 0 || keep || this.keepTab) return;
             const tab = await env.tabs.get(this.tab).catch(() => undefined);
-            if (tab && classifyTabOwnership(this.request.platform, this.id, tab, this.allowActiveTab()).ok) {
+            if (tab && this.owns(tab).ok) {
                 await env.tabs.remove(this.tab).catch(() => {});
             }
         }
@@ -284,13 +313,13 @@ export function createBridgeRuntime(env: BridgeEnv) {
 
         onUpdated(tabId: number, change: { url?: string; status?: string }, tab?: BridgeTab) {
             if (tabId !== this.tab || this.disposed) return;
-            if (change.url && pageId(this.request.platform, change.url) !== this.id) {
+            if (change.url && (this.request.type === 'discover' ? !this.owns({active: false, url: change.url}).ok : pageId(this.request.platform, change.url) !== this.id)) {
                 const barrier = classifyUrlBarrier(change.url);
                 return barrier ? this.fail(barrier) : this.fail('tab_taken', undefined, 'tab_navigated');
             }
             if (change.status === 'loading') {
                 const targetUrl = change.url || tab?.pendingUrl || tab?.url;
-                if (targetUrl && pageId(this.request.platform, targetUrl) !== this.id) {
+                if (targetUrl && (this.request.type === 'discover' ? !this.owns({active: false, url: targetUrl}).ok : pageId(this.request.platform, targetUrl) !== this.id)) {
                     const barrier = classifyUrlBarrier(targetUrl);
                     return barrier ? this.fail(barrier) : this.fail('tab_taken', undefined, 'tab_navigated');
                 }
@@ -299,7 +328,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
                 // comments in the current page and tolerates that update. Do
                 // the same here instead of discarding an otherwise valid
                 // comment result as a page refresh.
-                if (this.reading && this.request.type === 'comments') return;
+                if (this.reading && (this.request.type === 'comments' || this.request.type === 'discover')) return;
                 if (this.resolved) {
                     return this.fail('tab_taken', undefined, 'page_refreshed');
                 }
@@ -316,7 +345,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
             if (change.status === 'complete') {
                 this.reloading = false;
                 if (tab) {
-                    const check = classifyTabOwnership(this.request.platform, this.id, tab, this.allowActiveTab());
+                    const check = this.owns(tab);
                     if (!check.ok) return this.fail(check.reason, undefined, check.detail);
                 }
             }
@@ -330,7 +359,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
             if (this.request.type === 'comments' && env.tabs.query) {
                 const tabs = await env.tabs.query().catch(() => []);
                 tab = tabs.find(candidate => candidate.id !== undefined &&
-                    classifyTabOwnership(this.request.platform, this.id, candidate, true).ok);
+                    this.owns(candidate).ok);
                 this.keepTab = !!tab;
             }
             if (!tab) tab = await env.tabs.create({url: this.request.page, active: this.allowActiveTab()});
@@ -345,7 +374,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
                 if (!current) return this.fail('tab_taken', undefined, 'tab_closed');
                 if (current.active && !this.allowActiveTab()) return this.fail('tab_taken', undefined, 'user_activated');
                 if (!current.url) continue;
-                const ownCheck = classifyTabOwnership(this.request.platform, this.id, current, this.allowActiveTab());
+                const ownCheck = this.owns(current);
                 if (!ownCheck.ok) return this.fail(ownCheck.reason, undefined, ownCheck.detail);
                 if (current.status === 'loading' && (this.reloading || i < initialLoadWaitRounds)) continue;
                 this.reloading = false;
@@ -358,7 +387,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
                     if (work !== this || this.disposed) return;
                     if (this.refreshVersion !== versionBefore) continue;
                     const afterTab = await env.tabs.get(this.tab).catch(() => undefined);
-                    const afterCheck = classifyTabOwnership(this.request.platform, this.id, afterTab, this.allowActiveTab());
+                    const afterCheck = this.owns(afterTab);
                     if (!afterCheck.ok) return this.fail(afterCheck.reason, undefined, afterCheck.detail);
                     if (!result) continue;
                     if ('reason' in result) return this.fail(result.reason);
@@ -397,12 +426,52 @@ export function createBridgeRuntime(env: BridgeEnv) {
                     }
                     return;
                 }
+                if (this.request.type === 'discover') {
+                    const result = env.readDiscover
+                        ? await env.readDiscover(this.tab, this.request.page, this.request.kind, this.request.limit, this.request.since, this.request.until, this.request.keywords, this.request.contentType).catch(() => undefined)
+                        : undefined;
+                    if (work !== this || this.disposed) return;
+                    if (this.refreshVersion !== versionBefore) continue;
+                    const afterTab = await env.tabs.get(this.tab).catch(() => undefined);
+                    const afterCheck = this.owns(afterTab);
+                    if (!afterCheck.ok) return this.fail(afterCheck.reason, undefined, afterCheck.detail);
+                    if (!result) continue;
+                    clearTimeout(this.timeout);
+                    const batches: DiscoverReadResult['entries'][] = [];
+                    let batch: DiscoverReadResult['entries'] = [];
+                    for (const item of result.entries) {
+                        const candidate = [...batch, item];
+                        if (batch.length > 0 && JSON.stringify(candidate).length > 48 * 1024) {
+                            batches.push(batch);
+                            batch = [item];
+                        } else batch = candidate;
+                    }
+                    if (batch.length || !batches.length) batches.push(batch);
+                    for (let i = 0; i < batches.length; i += 1) {
+                        this.send({
+                            type: 'discover_chunk',
+                            requestId: this.request.requestId,
+                            taskId: this.request.taskId,
+                            platform: this.request.platform,
+                            generation: this.request.generation,
+                            sourcePage: result.sourcePage,
+                            entries: batches[i],
+                            done: i === batches.length - 1,
+                            pages: result.pages,
+                            truncated: result.truncated,
+                            ...(result.partial !== undefined ? {partial: result.partial} : {}),
+                            ...(result.partialReason ? {partialReason: result.partialReason} : {}),
+                        });
+                    }
+                    void this.dispose(false);
+                    return;
+                }
                 const result = await env.readPage(this.tab, this.id).catch(() => undefined);
                 if (work !== this || this.disposed) return;
                 if (this.refreshVersion !== versionBefore) continue;
                 if (!result) continue;
                 const afterTab = await env.tabs.get(this.tab).catch(() => undefined);
-                const afterCheck = classifyTabOwnership(this.request.platform, this.id, afterTab, this.allowActiveTab());
+                const afterCheck = this.owns(afterTab);
                 if (!afterCheck.ok) return this.fail(afterCheck.reason, undefined, afterCheck.detail);
                 if (work !== this || this.disposed) return;
                 if ('reason' in result) return this.fail(result.reason);
@@ -580,11 +649,21 @@ export function createBridgeRuntime(env: BridgeEnv) {
                 last = now();
                 return;
             }
-            if (cmd.type === 'resolve' || cmd.type === 'comments') {
+            if (cmd.type === 'resolve' || cmd.type === 'comments' || cmd.type === 'discover') {
                 if (!validRequest(cmd)) return ws.close();
                 void work?.dispose(false);
                 const job = work = new PageJob(ws, cmd);
                 void job.open().catch(() => job.fail('blocked_download'));
+            } else if (cmd.type === 'sync_comments') {
+                if (!env.syncComments || !/^[\w.-]{1,128}$/.test(cmd.taskId) || !/^[\w.-]{1,128}$/.test(cmd.requestId) || !Number.isSafeInteger(cmd.generation) || cmd.generation < 0) return ws.close();
+                const binding = {requestId: cmd.requestId, taskId: cmd.taskId, platform: cmd.platform, generation: cmd.generation};
+                void env.syncComments(cmd).then(result => {
+                    if (ws !== socket || epoch !== token) return;
+                    ws.send(JSON.stringify({...binding, type:'sync_result', ok:true, result}));
+                }).catch(error => {
+                    if (ws !== socket || epoch !== token) return;
+                    ws.send(JSON.stringify({...binding, type:'sync_result', ok:false, error:String(error?.message || error)}));
+                });
             } else if (work && 'requestId' in cmd && matches(work.request, cmd)) {
                 const job = work;
                 if (cmd.type === 'release') void job.dispose(false);

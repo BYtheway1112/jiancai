@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
-import type { Binding, CommentReadResult, Failure, FromChrome, FromService, Platform, TabTakenDetail } from '../contracts/index.js';
+import type { Binding, CommentReadResult, DiscoverBinding, DiscoverReadResult, Failure, FromChrome, FromService, Platform, TabTakenDetail } from '../contracts/index.js';
 import { PORT } from '../contracts/index.js';
 import { fromChromeSchema } from './schemas.js';
 import {
@@ -90,6 +90,21 @@ type ActiveComments = {
     reject: (err: Error) => void;
 };
 
+type ActiveDiscovery = {
+    binding: DiscoverBinding;
+    timer: NodeJS.Timeout;
+    result: DiscoverReadResult;
+    resolve: (result: DiscoverReadResult) => void;
+    reject: (err: Error) => void;
+};
+
+type ActiveSync = {
+    binding: DiscoverBinding;
+    timer: NodeJS.Timeout;
+    resolve: (result: Record<string, unknown>) => void;
+    reject: (err: Error) => void;
+};
+
 type ActiveFetch = {
     binding: Binding;
     tabId: number;
@@ -148,6 +163,10 @@ function bindingMatches(a: Binding, b: Binding): boolean {
     );
 }
 
+function matchesDiscovery(a: DiscoverBinding, b: {requestId:string; taskId:string; platform:Platform; generation:number}): boolean {
+    return a.requestId === b.requestId && a.taskId === b.taskId && a.platform === b.platform && a.generation === b.generation;
+}
+
 function isLoopbackAddress(addr: string | undefined): boolean {
     return addr === '127.0.0.1' || addr === '::ffff:127.0.0.1';
 }
@@ -159,6 +178,8 @@ export class ChromeBridgeServer extends EventEmitter {
     private readonly pendingSockets = new Set<WebSocket>();
     private activeResolve: ActiveResolve | null = null;
     private activeComments: ActiveComments | null = null;
+    private activeDiscovery: ActiveDiscovery | null = null;
+    private activeSync: ActiveSync | null = null;
     private activeFetch: ActiveFetch | null = null;
     private busy = false;
     private generation = 0;
@@ -552,6 +573,34 @@ export class ChromeBridgeServer extends EventEmitter {
             return;
         }
 
+        if (msg.type === 'discover_chunk') {
+            if (!this.activeDiscovery || !matchesDiscovery(this.activeDiscovery.binding, msg)) return;
+            this.activeDiscovery.result.sourcePage = msg.sourcePage;
+            this.activeDiscovery.result.platform = msg.platform;
+            this.activeDiscovery.result.entries.push(...msg.entries);
+            this.activeDiscovery.result.pages = msg.pages;
+            this.activeDiscovery.result.truncated = msg.truncated;
+            if (msg.partial !== undefined) this.activeDiscovery.result.partial = msg.partial;
+            if (msg.partialReason !== undefined) this.activeDiscovery.result.partialReason = msg.partialReason;
+            if (msg.done) {
+                const pending = this.activeDiscovery;
+                this.activeDiscovery = null;
+                clearTimeout(pending.timer);
+                pending.resolve(pending.result);
+            }
+            return;
+        }
+
+        if (msg.type === 'sync_result') {
+            if (!this.activeSync || !matchesDiscovery(this.activeSync.binding, msg)) return;
+            const pending = this.activeSync;
+            this.activeSync = null;
+            clearTimeout(pending.timer);
+            if (msg.ok) pending.resolve(msg.result || {});
+            else pending.reject(new BridgeError('feishu_sync_failed', msg.error || 'Feishu comment sync failed'));
+            return;
+        }
+
         if (msg.type === 'error') {
             if (this.activeFetch && bindingMatches(this.activeFetch.binding, msg) && this.activeFetch.tabId === msg.tabId) {
                 this.abortActiveFetch(new ChromeRequestError(msg.reason, `Chrome fetch error: ${msg.reason}`, {
@@ -806,6 +855,88 @@ export class ChromeBridgeServer extends EventEmitter {
             });
         } finally {
             this.sendRelease(binding);
+            this.busy = false;
+        }
+    }
+
+    async discoverArchive(params: {
+        taskId: string;
+        platform: Platform;
+        page: string;
+        kind: 'creator'|'collection'|'series'|'mixed';
+        limit: number;
+        since?: number;
+        until?: number;
+        keywords?: string[];
+        contentType?: 'video'|'image';
+    }): Promise<DiscoverReadResult> {
+        if (!isAllowedPageUrl(params.page, params.platform)) {
+            throw new BridgeError('invalid_page', 'Discovery URL is outside allowed platform boundaries');
+        }
+        if (!this.connected || !this.session) throw new ChromeRequestError('offline', 'Chrome extension is offline');
+        if (this.busy) throw new BridgeError('chrome_busy', 'Another Chrome request is already in progress');
+        this.busy = true;
+        this.generation += 1;
+        const binding: DiscoverBinding = {
+            requestId: crypto.randomUUID(),
+            taskId: params.taskId,
+            platform: params.platform,
+            generation: this.generation,
+        };
+        try {
+            const ws = this.session.ws;
+            return await new Promise<DiscoverReadResult>((resolve, reject) => {
+                const timer = setTimeout(() => {
+                    if (this.activeDiscovery?.binding.requestId === binding.requestId) {
+                        this.activeDiscovery = null;
+                        reject(new ChromeRequestError('blocked_download', 'Chrome archive discovery timed out'));
+                    }
+                }, Math.max(this.options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS, 180_000));
+                timer.unref?.();
+                this.activeDiscovery = {
+                    binding,
+                    timer,
+                    result: {sourcePage: params.page, platform: params.platform, entries: [], pages: 0, truncated: false},
+                    resolve,
+                    reject,
+                };
+                this.sendJson(ws, {
+                    ...binding,
+                    type: 'discover',
+                    page: params.page,
+                    kind: params.kind,
+                    limit: Math.max(1, Math.min(5000, Math.floor(params.limit))),
+                    ...(params.since !== undefined ? {since: params.since} : {}),
+                    ...(params.until !== undefined ? {until: params.until} : {}),
+                    ...(params.keywords?.length ? {keywords: params.keywords.slice(0, 32)} : {}),
+                    ...(params.contentType ? {contentType: params.contentType} : {}),
+                });
+            });
+        } finally {
+            this.busy = false;
+        }
+    }
+
+    async syncComments(command: Extract<FromService, {type:'sync_comments'}>): Promise<Record<string, unknown>> {
+        if (!this.connected || !this.session) throw new ChromeRequestError('offline', 'Chrome extension is offline');
+        if (this.busy) throw new BridgeError('chrome_busy', 'Another Chrome request is already in progress');
+        this.busy = true;
+        this.generation += 1;
+        const binding: DiscoverBinding = {requestId: crypto.randomUUID(), taskId: command.taskId, platform: command.payload.platform, generation: this.generation};
+        try {
+            const ws = this.session.ws;
+            return await new Promise<Record<string, unknown>>((resolve, reject) => {
+                const timer = setTimeout(() => {
+                    if (this.activeSync?.binding.requestId === binding.requestId) {
+                        this.activeSync = null;
+                        reject(new BridgeError('feishu_sync_timeout', 'Feishu comment sync timed out'));
+                    }
+                }, 180_000);
+                timer.unref?.();
+                this.activeSync = {binding, timer, resolve, reject};
+                this.sendJson(ws, {...binding, type:'sync_comments', targetId:command.targetId, mode:command.mode, uploadFiles:command.uploadFiles, payload:command.payload});
+            });
+        } finally {
             this.busy = false;
         }
     }

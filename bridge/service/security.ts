@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Config, Platform } from '../contracts/index.js';
 
-export const VERSION = '0.7.0';
+export const VERSION = '0.8.0';
 export const SINGLE_TASKS_SUBDIR = '单条任务';
 
 export class BridgeError extends Error {
@@ -547,6 +547,7 @@ export function isAllowedPageUrl(raw: string, platform?: Platform): boolean {
         if (host === 'www.xiaohongshu.com') {
             if (/^\/explore\/[A-Za-z0-9_-]{8,64}\/?$/.test(pathname)) return true;
             if (/^\/discovery\/item\/[A-Za-z0-9_-]{8,64}\/?$/.test(pathname)) return true;
+            if (/^\/user\/profile\/[A-Za-z0-9_-]{1,64}\/?$/.test(pathname)) return true;
             if (/^\/user\/profile\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{8,64}\/?$/.test(pathname)) return true;
         }
     }
@@ -554,9 +555,8 @@ export function isAllowedPageUrl(raw: string, platform?: Platform): boolean {
         if (host === 'www.douyin.com') {
             if (/^\/video\/\d{10,30}\/?$/.test(pathname)) return true;
             if (/^\/note\/\d{10,30}\/?$/.test(pathname)) return true;
-            if (/^\/user\/[A-Za-z0-9_-]{1,128}\/?$/.test(pathname) && /^\d{10,30}$/.test(u.searchParams.get('modal_id') ?? '')) {
-                return true;
-            }
+            if (/^\/user\/[A-Za-z0-9_-]{1,128}\/?$/.test(pathname)) return true;
+            if (/^\/(?:collection|mix|series)\/[A-Za-z0-9_-]{1,128}\/?$/.test(pathname)) return true;
         }
     }
     return false;

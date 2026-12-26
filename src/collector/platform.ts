@@ -5,7 +5,7 @@ import { webV1Feed } from '../entrypoints/xhs.content/api/note';
 import { webV1UserOtherinfo,webV1UserPosted } from '../entrypoints/xhs.content/api/user';
 import { awemeDetail,awemePost,mixAweme } from '../entrypoints/dy.content/api/aweme';
 import { userProfileOther } from '../entrypoints/dy.content/api/user';
-export interface Context { platform:Platform; id:string; href:string; kind:'post'|'author' }
+export interface Context { platform:Platform; id:string; href:string; kind:'post'|'author'; raw?:any }
 export function context(platform:Platform):Context|undefined {
  const u=new URL(location.href);let id:string|undefined;
  if(platform==='xhs'){
@@ -19,7 +19,7 @@ export function context(platform:Platform):Context|undefined {
 }
 export async function collect(c:Context,author?:any,mediaOnly=false):Promise<Post>{
  if(c.platform==='xhs'){
-  const snap=await rpc<any>('snapshot');let raw=snap?.[c.id]?.note||snap?.[c.id]?.note_card;
+  const snap=await rpc<any>('snapshot');let raw=c.raw||snap?.[c.id]?.note||snap?.[c.id]?.note_card;
   if(!raw){const u=new URL(c.href);const r=await webV1Feed(c.id,u.searchParams.get('xsec_source')||'pc_user',u.searchParams.get('xsec_token')||'');raw=r?.items?.[0]?.note_card;}
   if(!raw||String(raw.note_id||raw.noteId)!==c.id)throw new Error('笔记详情未取得或 ID 不一致，请打开作品后重试');
   const userId=raw.user?.user_id||raw.user?.userId;
@@ -38,10 +38,13 @@ export async function collect(c:Context,author?:any,mediaOnly=false):Promise<Pos
   }
   if(warning)p.warnings.push(warning);return p;
  }
- let resp:any;try{resp=await awemeDetail(c.id);}catch(e){console.warn('[简采] 抖音详情请求失败',c.id,(e as Error).message);throw new Error('抖音详情接口请求失败：'+(e as Error).message);}
- const raw=resp?.aweme_detail;
- console.info('[简采] 抖音详情',c.id,{接口状态:resp?.status_code,有详情:!!raw,媒体类型:raw?.media_type,图片数:Array.isArray(raw?.images)?raw.images.length:undefined});
- if(!raw||String(raw.aweme_id)!==c.id)throw new Error(`视频详情未取得或 ID 不一致（接口状态 ${resp?.status_code??'无响应'}），请确认登录后重试`);
+ let raw=c.raw; let responseStatus: unknown;
+ if(!raw){
+  let resp:any;try{resp=await awemeDetail(c.id);responseStatus=resp?.status_code;}catch(e){console.warn('[简采] 抖音详情请求失败',c.id,(e as Error).message);throw new Error('抖音详情接口请求失败：'+(e as Error).message);}
+  raw=resp?.aweme_detail;
+ }
+ console.info('[简采] 抖音详情',c.id,{接口状态:responseStatus,有详情:!!raw,媒体类型:raw?.media_type,图片数:Array.isArray(raw?.images)?raw.images.length:undefined});
+ if(!raw||String(raw.aweme_id)!==c.id)throw new Error(`视频详情未取得或 ID 不一致（接口状态 ${responseStatus??'无响应'}），请确认登录后重试`);
  let warning='';if(!mediaOnly&&!author&&raw.author?.sec_uid){try{author=(await userProfileOther(raw.author.sec_uid)).user;}catch{warning='达人扩展信息暂未取得';}}
  const p=normalize('dy',raw,c.href,author);
  if(mediaOnly&&raw.media_type!==2){
@@ -64,7 +67,7 @@ export async function* authorPosts(c:Context,mode:string,limit:number,signal:Abo
   if(signal.aborted)return;
   const r:any=c.platform==='xhs'?await webV1UserPosted({user_id:c.id,cursor:String(cursor),num:20,image_formats:'jpg,webp,avif'}):await awemePost({sec_user_id:c.id,max_cursor:Number(cursor),count:20,cut_version:1});
   const entries=c.platform==='xhs'?r?.notes:r?.aweme_list;if(!Array.isArray(entries))throw new Error('主页接口没有返回作品列表，请确认登录状态');
-  for(const p of entries){if(signal.aborted)return;const id=c.platform==='xhs'?p.note_id:p.aweme_id;if(!id||seen.has(String(id)))continue;seen.add(String(id));yield {...c,id:String(id),kind:'post',href:c.platform==='xhs'?`https://www.xiaohongshu.com/explore/${id}?xsec_source=pc_user&xsec_token=${encodeURIComponent(p.xsec_token||'')}`:`https://www.douyin.com/video/${id}`};count++;if(mode!=='all'&&count>=limit)return;}
+  for(const p of entries){if(signal.aborted)return;const id=c.platform==='xhs'?p.note_id:p.aweme_id;if(!id||seen.has(String(id)))continue;seen.add(String(id));yield {...c,id:String(id),kind:'post',raw:p,href:c.platform==='xhs'?`https://www.xiaohongshu.com/explore/${id}?xsec_source=pc_user&xsec_token=${encodeURIComponent(p.xsec_token||'')}`:`https://www.douyin.com/video/${id}`};count++;if(mode!=='all'&&count>=limit)return;}
   const next=c.platform==='xhs'?r.cursor:r.max_cursor;if(!r.has_more)return;assertNextCursor(cursor,next,true,cursors);if(!entries.length)throw new Error('返回空页但仍标记有后续数据，已停止');cursor=next;cursors.add(String(next));
   await new Promise(r=>setTimeout(r,1000));
  }while(true);

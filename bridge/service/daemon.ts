@@ -1,7 +1,7 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
-import type { Archive, CommentRecord, Config, Entry, Method, Platform, Row } from '../contracts/index.js';
+import type { Archive, CommentRecord, CommentSyncPayload, Config, DiscoverEntry, Entry, Method, Platform, Row } from '../contracts/index.js';
 import { dedupeComments, filterComments, parseArchiveIntent, type CommentFilter } from '../comments.js';
 import { PORT } from '../contracts/index.js';
 import { resolveShortLink, type FetchFn } from '../jobs/network.js';
@@ -39,6 +39,7 @@ import {
     savePairing,
     sha256File,
     verifyAuthorizedTaskOutput,
+    isAllowedPageUrl,
     VERSION,
     type PairingState,
 } from './security.js';
@@ -808,6 +809,109 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
             };
         };
 
+        const discoverArchiveManifest = async (args: Record<string, unknown>): Promise<unknown> => {
+            const rawUrl = String(args.url || '');
+            let parsed: URL;
+            try { parsed = new URL(rawUrl); } catch { throw new BridgeError('invalid_url', '发现入口 URL 无效'); }
+            const platform: Platform = parsed.hostname.toLowerCase().includes('xiaohongshu') || parsed.hostname.toLowerCase().includes('xhslink') ? 'xhs' : 'dy';
+            const page = parsed.toString();
+            if (!isAllowedPageUrl(page, platform)) throw new BridgeError('invalid_page', '主页、合集或系列 URL 不在支持范围内');
+            const kind = (args.kind === 'creator' || args.kind === 'collection' || args.kind === 'series' || args.kind === 'mixed') ? args.kind : 'mixed';
+            const result = await chrome!.discoverArchive({
+                taskId: `discover-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+                platform,
+                page,
+                kind,
+                limit: typeof args.limit === 'number' ? args.limit : 20,
+                ...(typeof args.since === 'number' ? {since: args.since} : {}),
+                ...(typeof args.until === 'number' ? {until: args.until} : {}),
+                ...(Array.isArray(args.keywords) ? {keywords: args.keywords.map(String)} : {}),
+                ...(args.contentType === 'image' || args.contentType === 'video' ? {contentType: args.contentType} : {}),
+            });
+            const config = await getConfig();
+            const {alias, dir} = await resolveOutputDir(typeof args.output === 'string' ? args.output : undefined, config, {create: true});
+            const safeDir = await ensureSafeRoot(path.join(await ensureSafeRoot(dir), '归档清单'));
+            const id = manifestId();
+            const entries = result.entries.map((entry: DiscoverEntry, index) => ({...entry, index: index + 1, status: 'pending'}));
+            const payload = {
+                manifestId: id,
+                kind,
+                sourcePage: result.sourcePage,
+                platform,
+                createdAt: new Date().toISOString(),
+                filters: {
+                    ...(typeof args.limit === 'number' ? {limit: args.limit} : {}),
+                    ...(typeof args.since === 'number' ? {since: args.since} : {}),
+                    ...(typeof args.until === 'number' ? {until: args.until} : {}),
+                    ...(Array.isArray(args.keywords) ? {keywords: args.keywords.map(String)} : {}),
+                    ...(args.contentType ? {contentType: args.contentType} : {}),
+                },
+                partial: Boolean(result.partial),
+                ...(result.partialReason ? {partialReason: result.partialReason} : {}),
+                pages: result.pages,
+                truncated: result.truncated,
+                agentId: args.agentId,
+                owner: args.owner,
+                entries,
+            };
+            const jsonPath = path.join(safeDir, `${id}.json`);
+            const jsonlPath = path.join(safeDir, `${id}.jsonl`);
+            await fsp.writeFile(jsonPath, JSON.stringify(payload, null, 2) + '\n', {mode: 0o600});
+            await fsp.writeFile(jsonlPath, entries.map(entry => JSON.stringify(entry)).join('\n') + (entries.length ? '\n' : ''), {mode: 0o600});
+            return {manifestId: id, outputAlias: alias, outputDir: safeDir, sourcePage: result.sourcePage, platform, kind, count: entries.length, pages: result.pages, truncated: result.truncated, ...(result.partial ? {partial: true, partialReason: result.partialReason} : {}), files: {json: jsonPath, jsonl: jsonlPath}, entries};
+        };
+
+        const syncCommentsFeishu = async (args: Record<string, unknown>): Promise<unknown> => {
+            const config = await getConfig();
+            const inputPath = await resolveCommentInputPath(String(args.input || ''), config);
+            let source: any;
+            try { source = JSON.parse(await fsp.readFile(inputPath, 'utf8')); }
+            catch { throw new BridgeError('invalid_input', '评论输入 JSON 无法读取'); }
+            if (!source || typeof source !== 'object' || !Array.isArray(source.comments) || typeof source.workId !== 'string') {
+                throw new BridgeError('invalid_input', '评论输入 JSON 格式无效');
+            }
+            const maxComments = typeof args.maxComments === 'number' ? Math.max(1, Math.min(500, Math.floor(args.maxComments))) : 100;
+            const mode = args.mode === 'files' || args.mode === 'selected' ? args.mode : 'summary';
+            const files: Array<{name:string;content:string}> = [];
+            if (args.uploadFiles !== false && mode !== 'summary') {
+                const sourceFiles = source.sourceFiles && typeof source.sourceFiles === 'object' ? Object.values(source.sourceFiles) : [inputPath];
+                for (const raw of sourceFiles.slice(0, 3)) {
+                    if (typeof raw !== 'string') continue;
+                    try {
+                        const filePath = await resolveCommentInputPath(raw, config);
+                        const content = await fsp.readFile(filePath, 'utf8');
+                        if (Buffer.byteLength(content, 'utf8') <= 2 * 1024 * 1024) files.push({name: path.basename(filePath), content});
+                    } catch { /* leave an explicit warning to Feishu only through the successful fields */ }
+                }
+            }
+            const payload: CommentSyncPayload = {
+                platform: source.platform === 'xhs' ? 'xhs' : 'dy',
+                workId: String(source.workId),
+                ...(typeof source.page === 'string' ? {page: source.page} : {}),
+                title: String(source.title || ''),
+                author: String(source.author || ''),
+                ...(typeof source.extractedAt === 'string' ? {extractedAt: source.extractedAt} : {}),
+                comments: source.comments.slice(0, maxComments).map((comment: any) => ({
+                    id: String(comment.id || ''), workId: String(comment.workId || source.workId), text: String(comment.text || ''),
+                    ...(comment.authorName ? {authorName: String(comment.authorName)} : {}),
+                    ...(comment.parentId ? {parentId: String(comment.parentId)} : {}),
+                    ...(typeof comment.likes === 'number' ? {likes: comment.likes} : {}),
+                })),
+                ...(files.length ? {files} : {}),
+            };
+            return chrome!.syncComments({
+                requestId: crypto.randomUUID(),
+                taskId: `feishu-comments-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+                platform: payload.platform,
+                generation: 0,
+                type: 'sync_comments',
+                targetId: String(args.targetId),
+                mode,
+                uploadFiles: args.uploadFiles !== false && mode !== 'summary',
+                payload,
+            });
+        };
+
         const handleMethod = async (method: Method, args: Record<string, unknown>): Promise<unknown> => {
             switch (method) {
                 case 'jiancai_status': {
@@ -1060,6 +1164,8 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
 
                 case 'extract_comments': return extractComments(args, false);
                 case 'resume_comments': return extractComments(args, true);
+                case 'discover_archive_manifest': return discoverArchiveManifest(args);
+                case 'sync_comments_feishu': return syncCommentsFeishu(args);
 
                 case 'filter_comments': {
                     const config = await getConfig();

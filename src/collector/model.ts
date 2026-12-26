@@ -3,16 +3,16 @@ import {videoSources} from './douyin-video';
 import {xhsVideoTrack} from './xhs-video';
 export type Platform = 'xhs' | 'dy';
 export type Value = string | number | string[];
-export interface Media { field: string; url: string; name: string; size?: number; sources?: string[]; branded?: boolean }
+export interface Media { field: string; url: string; name: string; size?: number; sources?: string[]; branded?: boolean; blob?: Blob }
 export interface Post { key: string; platform: Platform; id: string; fields: Record<string, Value>; media: Media[]; warnings: string[] }
 export interface Target { id: string; name: string; platform: Platform; base: string; table: string; mapping: Record<string,string>; contentType?: 'video' | 'image' }
 export const LIMIT = 20 * 1024 * 1024;
 export const schemas: Record<Platform,string[]> = {
- xhs: '笔记ID,笔记链接,博主ID,博主链接,博主昵称,小红书号,博主简介,粉丝数,获赞与收藏,笔记类型,笔记标题,笔记内容,笔记话题,点赞量,收藏量,评论量,分享量,发布时间,更新时间,IP地址,采集时间,笔记视频时长,图片数量,笔记封面链接,笔记视频链接,笔记图片链接,笔记封面,笔记视频,笔记图片'.split(','),
- dy: '视频ID,视频链接,达人UID,达人链接,抖音号,达人昵称,达人简介,粉丝数,获赞,视频类型,视频描述,视频标签,视频话题,点赞量,收藏量,评论量,分享量,推荐量,播放量,发布时间,采集时间,视频时长,图片数量,所属合集,锚点信息,大家都在搜,视频文件链接,视频封面链接,视频图片链接,音频文件链接,视频文件,视频封面,音频文件,视频图片'.split(',')
+ xhs: '笔记ID,笔记链接,博主ID,博主链接,博主昵称,小红书号,博主简介,粉丝数,获赞与收藏,笔记类型,笔记标题,笔记内容,笔记话题,点赞量,收藏量,评论量,分享量,发布时间,更新时间,IP地址,采集时间,评论总数,一级评论数,回复数,评论区摘要,评论区链接,评论抓取时间,评论区附件,笔记视频时长,图片数量,笔记封面链接,笔记视频链接,笔记图片链接,笔记封面,笔记视频,笔记图片'.split(','),
+ dy: '视频ID,视频链接,达人UID,达人链接,抖音号,达人昵称,达人简介,粉丝数,获赞,视频类型,视频描述,视频标签,视频话题,点赞量,收藏量,评论量,分享量,推荐量,播放量,发布时间,采集时间,评论总数,一级评论数,回复数,评论区摘要,评论区链接,评论抓取时间,评论区附件,视频时长,图片数量,所属合集,锚点信息,大家都在搜,视频文件链接,视频封面链接,视频图片链接,音频文件链接,视频文件,视频封面,音频文件,视频图片'.split(',')
 };
-export const attachmentNames = new Set(['笔记封面','笔记视频','笔记图片','视频文件','视频封面','音频文件','视频图片']);
-const numericNames=new Set('粉丝数,获赞与收藏,点赞量,收藏量,评论量,分享量,获赞,推荐量,播放量,图片数量'.split(','));
+export const attachmentNames = new Set(['笔记封面','笔记视频','笔记图片','视频文件','视频封面','音频文件','视频图片','评论区附件']);
+const numericNames=new Set('粉丝数,获赞与收藏,点赞量,收藏量,评论量,评论总数,一级评论数,回复数,获赞,推荐量,播放量,图片数量'.split(','));
 export function fieldDefinition(source:string,name=source){
  const type=attachmentNames.has(source)?17:numericNames.has(source)?2:source.endsWith('时间')?5:source.endsWith('链接')?15:1;
  return {field_name:name,type,...(type===2?{property:{formatter:'0'}}:type===5?{property:{date_formatter:'yyyy/MM/dd HH:mm'}}:{})};

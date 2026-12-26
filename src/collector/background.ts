@@ -11,6 +11,7 @@ import {onMessage} from '../utils/messaging';
 import {eagleInfo,importEagle} from './eagle';
 import { browser } from 'wxt/browser';
 import { mergePost, migratePost, Post, Target } from './model';
+import { safeStem } from './naming';
 import { Credentials, Feishu } from './feishu';
 let tail:Promise<any>=Promise.resolve();
 const serial=<T>(fn:()=>Promise<T>):Promise<T>=>{const next=tail.then(fn,fn);tail=next.catch(()=>{});return next;};
@@ -76,7 +77,8 @@ export function registerCollector(){
      const timer=setInterval(()=>void browser.runtime.getPlatformInfo().catch(()=>{}),20000);
      try{
       const blob=await fetchDouyinVideo(data.sources);
-      return await downloadBlob(blob,'简采/'+data.id+'-视频文件-1.mp4');
+      const title = typeof data.title === 'string' && data.title.trim() ? safeStem(data.title) : `抖音-${data.id}`;
+      return await downloadBlob(blob,'简采/'+title+'.mp4');
      }finally{
       clearInterval(timer);
       await closeBlobPage().catch(()=>{});

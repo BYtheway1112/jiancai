@@ -162,7 +162,7 @@ export function useImageActions(input:Inputs){
    if(c.platform==='dy'){
     hide();setNotice({running:true,text:'正在下载视频…'});
     try{
-     const name=await rpc<string>('downloadDouyinVideo',{id:c.id,sources:media[0].sources});
+     const name=await rpc<string>('downloadDouyinVideo',{id:c.id,title:meta(post).title,sources:media[0].sources});
      setNotice({text:'已保存 '+name});
     }catch(error){setNotice(undefined);throw error}
     return;
@@ -175,9 +175,9 @@ export function useImageActions(input:Inputs){
     if(!alternate){
      setChoice(data);show('只找到可能带小红书水印的版本。');return;
     }
-    return saveXhsVideo(alternate.url,file.name);
+    return saveXhsVideo(alternate.url,meta(data.post).title+'.mp4');
    }
-   return saveXhsVideo(file.url,file.name);
+   return saveXhsVideo(file.url,meta(data.post).title+'.mp4');
   }
   setChoice(data);
   if(current!==undefined&&(action==='quick'||action==='main'&&config.prefs.quick)){
@@ -236,7 +236,7 @@ export function useImageActions(input:Inputs){
    <select value={input.folder} onChange={e=>input.setFolder(e.target.value)}>
     <option value="">未分类</option>{input.eagle.folders.map((f:any)=><option key={f.id} value={f.id}>{f.name}</option>)}
    </select></label>}
-  {brandedFile&&<button className="primary" disabled={busy} onClick={()=>execute(()=>saveXhsVideo(brandedFile.url,brandedFile.name),'download')}>仍然下载</button>}
+  {brandedFile&&<button className="primary" disabled={busy} onClick={()=>execute(()=>saveXhsVideo(brandedFile.url,meta(choice!.post).title+'.mp4'),'download')}>仍然下载</button>}
   {choice&&!brandedFile&&(choice.urls.length?<ImagePanel mode={choice.mode} urls={choice.urls} current={choice.current} initial={choice.initial}
     settings={info.prefs} busy={busy} names={choice.urls.map((_,index)=>renderName(info.prefs,{...meta(choice.post),time:choice.time,index,sequence:info.sequence}))} saved={eagle?history.eagle:history.download}
     folder={eagle?input.eagle?.folders.find((f:any)=>f.id===input.folder)?.name||'未分类':folderName}

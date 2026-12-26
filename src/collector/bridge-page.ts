@@ -1,12 +1,14 @@
 import {browser} from "wxt/browser";
 import type {CommentReadResult, CommentRecord, Failure, Platform} from '../../bridge/contracts';
 import {onMessage, sendMessage} from '../utils/messaging';
-import {collect} from './platform';
+import {authorPosts, collect, context, mixPosts} from './platform';
 import {pageId, readVideoStaged, type PageReadResult} from './bridge-protocol';
 import {rpc} from './rpc';
 import {alternateVideos} from './xhs-video';
 import {getCommentPage, getCommentSubPage} from '../entrypoints/xhs.content/api/comment';
 import {getCommentList, getCommentReplyList} from '../entrypoints/dy.content/api/comment';
+import {awemeDetail} from '../entrypoints/dy.content/api/aweme';
+import type {DiscoverReadResult, DiscoverEntry} from '../../bridge/contracts';
 
 function dyCommentParams(params: Record<string, unknown>): string {
     const common: Record<string, unknown> = {
@@ -382,6 +384,95 @@ function barrier(): Failure | undefined {
     if (/作品已设为私密|笔记已设为私密|仅作者可见/.test(message)) return 'private';
 }
 
+function discoverText(post: any): string {
+    const fields = post?.fields || {};
+    return [fields['笔记标题'], fields['视频描述'], fields['笔记内容'], fields['视频标签'], fields['视频话题'], fields['笔记话题']]
+        .flatMap(value => Array.isArray(value) ? value : [value])
+        .filter(Boolean).join(' ');
+}
+
+async function discoverPosts(platform: Platform, data: {page: string; kind: 'creator'|'collection'|'series'|'mixed'; limit: number; since?: number; until?: number; keywords?: string[]; contentType?: 'video'|'image'}): Promise<DiscoverReadResult> {
+    const sourcePage = location.href;
+    const entries: DiscoverEntry[] = [];
+    const seen = new Set<string>();
+    const max = Math.max(1, Math.min(5000, Math.floor(data.limit)));
+    const keywords = (data.keywords || []).map(value => value.toLocaleLowerCase()).filter(Boolean);
+    const pushPost = async (candidate: any) => {
+        if (entries.length >= max) return;
+        const post = await collect(candidate).catch(() => undefined);
+        if (!post || seen.has(post.id)) return;
+        const title = String(post.fields['笔记标题'] || post.fields['视频描述'] || '').split('\n')[0].trim();
+        const author = String(post.fields['博主昵称'] || post.fields['达人昵称'] || '').trim();
+        const contentType = post.platform === 'xhs'
+            ? (post.fields['笔记类型'] === '图文' ? 'image' : 'video')
+            : (post.fields['视频类型'] === '图集' ? 'image' : 'video');
+        const publishedAt = Number(post.fields['发布时间']);
+        const searchable = `${title} ${discoverText(post)}`.toLocaleLowerCase();
+        if (data.contentType && contentType !== data.contentType) return;
+        if (Number.isFinite(data.since) && Number.isFinite(publishedAt) && publishedAt < Number(data.since)) return;
+        if (Number.isFinite(data.until) && Number.isFinite(publishedAt) && publishedAt > Number(data.until)) return;
+        if (keywords.length && !keywords.every(keyword => searchable.includes(keyword))) return;
+        seen.add(post.id);
+        entries.push({
+            id: post.id,
+            page: String(post.fields['笔记链接'] || post.fields['视频链接'] || candidate.href),
+            title,
+            author,
+            platform: post.platform,
+            contentType,
+            ...(Number.isFinite(publishedAt) ? {publishedAt} : {}),
+            sourcePage,
+        });
+    };
+
+    const current = context(platform);
+    let pages = 1;
+    if (data.kind === 'collection' || data.kind === 'series' || (data.kind === 'mixed' && platform === 'dy' && current?.kind === 'post')) {
+        if (platform !== 'dy') throw new Error('合集或系列发现目前仅支持抖音');
+        let mixId = new URL(location.href).pathname.match(/\/(?:collection|mix|series)\/(\d+)/)?.[1];
+        if (!mixId && current?.kind === 'post') mixId = String((await awemeDetail(current.id)).aweme_detail?.mix_info?.mix_id || '');
+        if (!mixId) throw new Error('当前页面没有取得抖音合集或系列标识');
+        let count = 0;
+        for await (const raw of mixPosts(mixId, new AbortController().signal)) {
+            await pushPost({platform: 'dy', id: String(raw.aweme_id), href: raw.share_url || `https://www.douyin.com/video/${raw.aweme_id}`, kind: 'post', raw});
+            count += 1;
+            if (entries.length >= max || count >= max * 4) break;
+        }
+    } else {
+        let authorContext = current?.kind === 'author' ? current : undefined;
+        if (!authorContext && current?.kind === 'post') {
+            const authorLink = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'))
+                .map(anchor => anchor.href)
+                .map(href => {
+                    try { return new URL(href); } catch { return undefined; }
+                })
+                .find(url => platform === 'dy'
+                    ? Boolean(url?.pathname.match(/^\/user\/MS4w[^/?]+\/?$/))
+                    : Boolean(url?.pathname.match(/^\/user\/profile\/[\da-f]{24}\/?$/)));
+            const authorId = platform === 'dy'
+                ? authorLink?.pathname.match(/^\/user\/([^/?]+)/)?.[1]
+                : authorLink?.pathname.match(/^\/user\/profile\/([\da-f]{24})\/?$/)?.[1];
+            if (authorId && authorLink) authorContext = {platform, id: authorId, href: authorLink.href, kind: 'author'};
+            if (!authorContext) {
+                const post = await collect(current, undefined, true);
+                const fallbackId = String(post.fields['博主ID'] || post.fields['达人UID'] || '');
+                const fallbackHref = String(post.fields['博主链接'] || post.fields['达人链接'] || '');
+                if (fallbackId && fallbackHref) authorContext = {platform, id: fallbackId, href: fallbackHref, kind: 'author'};
+            }
+        }
+        if (!authorContext) throw new Error('未识别到创作者主页，请传入主页 URL');
+        const mode = max >= 5000 ? 'all' : 'limit';
+        let count = 0;
+        for await (const candidate of authorPosts(authorContext, mode, max, new AbortController().signal)) {
+            await pushPost(candidate);
+            count += 1;
+            if (entries.length >= max || count >= max * 4) break;
+        }
+        pages = Math.max(1, Math.ceil(count / 20));
+    }
+    return {sourcePage, platform, entries, pages, truncated: entries.length >= max};
+}
+
 export function registerArchiveReader(platform: Platform) {
     // Comment extraction uses the browser-native message channel. Ego Lite's
     // webext-core wrapper can lose the response for background-created tabs,
@@ -401,6 +492,20 @@ export function registerArchiveReader(platform: Platform) {
             .then(result => document.documentElement.setAttribute(marker, JSON.stringify({key, status: 'done', result})))
             .catch(error => document.documentElement.setAttribute(marker, JSON.stringify({key, status: 'error', error: String(error?.message || error)})));
         return {accepted: true};
+    });
+    onMessage('archiveDiscover', async ({data, sender}): Promise<DiscoverReadResult | {reason: Failure}> => {
+        if ((sender.id && sender.id !== browser.runtime.id) || !data?.page) return {reason: 'id_conflict'};
+        const blocked = barrier();
+        if (blocked) return {reason: blocked};
+        return await discoverPosts(platform, {
+            page: String(data.page),
+            kind: data.kind || 'mixed',
+            limit: Number(data.limit || 20),
+            since: data.since,
+            until: data.until,
+            keywords: Array.isArray(data.keywords) ? data.keywords.map(String) : undefined,
+            contentType: data.contentType === 'image' || data.contentType === 'video' ? data.contentType : undefined,
+        }).catch(() => ({reason: barrier() || 'blocked_download' as const}));
     });
     onMessage('archiveDetail', async ({data, sender}): Promise<ReadResult> => {
         if ((sender.id && sender.id !== browser.runtime.id) || pageId(platform, location.href) !== data.id)

@@ -1,6 +1,6 @@
-# 简采本机归档桥接（jiancai-bridge v0.7.0）
+# 简采本机归档桥接（jiancai-bridge v0.8.0）
 
-`bridge` 是简采 0.7.0 的本机归档组件，提供 **CLI 命令行**、**本机后台服务** 与 **MCP 工具接口**，用于将小红书与抖音作品、视频、评论和知识库笔记归档为结构化目录与报告。
+`bridge` 是简采 0.8.0 的本机归档组件，提供 **CLI 命令行**、**本机后台服务** 与 **MCP 工具接口**，用于将小红书与抖音作品、视频和评论归档为结构化目录与报告。Markdown 只在用户明确调用导出接口时生成。
 
 ---
 
@@ -8,7 +8,7 @@
 
 - **Node.js**：`>= 22.14.0`
 - **FFmpeg / FFprobe**：已加入系统 `PATH`，或在配置文件中显式指定可执行文件路径（缺失时成片会被标记为 `unverified`）
-- **简采浏览器扩展**：0.7.0 及以上版本（用于配对后的受控补链、页面解析和评论读取）
+- **简采浏览器扩展**：0.8.0 及以上版本（用于配对后的受控补链、页面解析、主页/合集发现和评论读取）
 
 ---
 
@@ -146,7 +146,7 @@ jiancai download --output single --source-ref sample-dy --expected-id 1234567890
 
 ## 6. MCP 工具与自然语言入口
 
-`bridge` 提供 21 个受控 MCP 工具。原有视频、Excel、评论和任务工具继续保留，并新增：
+`bridge` 提供 23 个受控 MCP 工具。原有视频、Excel、评论和任务工具继续保留，并新增：
 - `jiancai_status`
 - `download_video`
 - `archive_excel`
@@ -168,6 +168,8 @@ jiancai download --output single --source-ref sample-dy --expected-id 1234567890
 - `preview_archive_rule`
 - `export_obsidian`
 - `create_archive_manifest`
+- `discover_archive_manifest`
+- `sync_comments_feishu`
 
 评论提取成功后会在同一评论目录生成 `*-元数据.json`。评论区链接识别只保存去掉查询参数的结构化链接，不自动下载评论媒体。Obsidian 输出要求使用已在 `config.json` 中授权的输出别名，服务不会扫描整个知识库。
 
@@ -177,9 +179,10 @@ jiancai download --output single --source-ref sample-dy --expected-id 1234567890
 - “读取这个评论 JSON，识别其中的链接和话题，不要下载评论媒体。”
 - “用 `{platform}/{author}/{date}-{workId}` 保存默认归档规则，并预览结果。”
 - “把这个评论 JSON 导出到 Obsidian 输出目录。”
-- “把我给出的这些作品链接做成可续跑清单。”
+- “打开这个抖音主页，发现最近 20 条作品，按标题筛选后做成可续跑清单，不要下载。”
+- “把这个评论 JSON 的摘要和评论文件同步到指定飞书目标表。”
 
-`create_archive_manifest` 只处理明确传入的 URL 列表，不会打开主页、合集或执行历史 323 条下载任务。主页、合集和小红书混合归档先由 Agent 明确给出 URL 列表，再交给现有视频归档任务执行。
+`create_archive_manifest` 只处理明确传入的 URL 列表。`discover_archive_manifest` 会通过已配对浏览器打开创作者主页、抖音合集或系列页面，按数量、日期、关键词和内容类型筛选并生成清单，但不会自动下载，也不会执行历史 323 条下载任务。
 
 在支持 stdio MCP 的客户端（如 Claude Desktop、Codex 等）中添加如下临时配置（将路径替换为本机实际路径）：
 

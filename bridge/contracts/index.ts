@@ -24,6 +24,8 @@ export type ToolArgs = {
     preview_archive_rule: {rule?: string; template?: string; platform?: Platform; author?: string; title?: string; workId?: string; date?: string; kind?: string; tag?: string};
     export_obsidian: {input: string; output: string; rule?: string; tag?: string; includeComments?: boolean; agentId?: string; owner?: string};
     create_archive_manifest: {urls: string[]; output?: string; kind?: 'creator'|'collection'|'series'|'mixed'; title?: string; author?: string; agentId?: string; owner?: string};
+    discover_archive_manifest: {url: string; kind?: 'creator'|'collection'|'series'|'mixed'; limit?: number; since?: number; until?: number; keywords?: string[]; contentType?: 'video'|'image'; output?: string; agentId?: string; owner?: string};
+    sync_comments_feishu: {input: string; targetId: string; mode?: 'summary'|'selected'|'files'; maxComments?: number; uploadFiles?: boolean; agentId?: string; owner?: string};
 };
 export type Method = keyof ToolArgs | 'stop' | 'pair' | 'unpair';
 export type Config = {
@@ -61,6 +63,7 @@ export const PORT = 41736;
 export type Binding = {requestId: string; taskId: string; platform: Platform; expectedId: string; generation: number};
 export type Resolve = Binding & {type:'resolve'; page:string};
 export type Bound = Binding & {tabId:number};
+export type DiscoverBinding = {requestId:string; taskId:string; platform:Platform; generation:number};
 export type Failure = 'id_conflict'|'need_source'|'login'|'verification'|'restricted'|'deleted'|'private'|
     'watermark_choice'|'unsupported'|'no_video'|'tab_taken'|'offline'|'rate_limit'|'blocked_download';
 export type FromService =
@@ -68,6 +71,8 @@ export type FromService =
     | {type:'ready'|'pong'}
     | Resolve
     | (Binding & {type:'comments'; page:string; limit:number; includeReplies:boolean})
+    | (DiscoverBinding & {type:'discover'; page:string; kind:'creator'|'collection'|'series'|'mixed'; limit:number; since?:number; until?:number; keywords?:string[]; contentType?:'video'|'image'})
+    | (DiscoverBinding & {type:'sync_comments'; targetId:string; mode:'summary'|'selected'|'files'; uploadFiles:boolean; payload:CommentSyncPayload})
     | (Bound & {type:'fetch'; index:number})
     | (Binding & {type:'release'});
 
@@ -98,12 +103,19 @@ export type CommentReadResult = {
     duplicatesRemoved?: number;
 };
 
+export type DiscoverEntry = {id:string; page:string; title:string; author:string; platform:Platform; contentType:'video'|'image'; publishedAt?:number; sourcePage:string};
+export type DiscoverReadResult = {sourcePage:string; platform:Platform; entries:DiscoverEntry[]; pages:number; truncated:boolean; partial?:boolean; partialReason?:'request_failed'|'cursor_stalled'|'page_loading'|'platform_blocked'|'verification_required'};
+export type CommentSyncFile = {name:string; content:string};
+export type CommentSyncPayload = {platform:Platform; workId:string; page?:string; title:string; author:string; extractedAt?:string; comments:CommentRecord[]; files?:CommentSyncFile[]};
+
 export type FromChrome =
     | {type:'hello'; nonce:string; version:string}
     | {type:'auth'; proof:string}
     | {type:'ping'}
     | (Bound & {type:'sources'; id:string; urls:string[]; title:string; author:string; duration?:number})
     | (Bound & {type:'comment_chunk'; id:string; title:string; author:string; comments:CommentRecord[]; done:boolean; truncated:boolean; pages?:number; fetchedCount?:number; hasMore?:boolean; partial?:boolean; partialReason?:CommentReadResult['partialReason']; duplicatesRemoved?:number})
+    | (DiscoverBinding & {type:'discover_chunk'; sourcePage:string; platform:Platform; entries:DiscoverEntry[]; done:boolean; pages:number; truncated:boolean; partial?:boolean; partialReason?:DiscoverReadResult['partialReason']})
+    | (DiscoverBinding & {type:'sync_result'; ok:boolean; result?:Record<string, unknown>; error?:string})
     | (Bound & {type:'error'; reason:Failure; retryAfter?:number; detail?:TabTakenDetail})
     | (Bound & {type:'begin'; bytes?:number})
     | (Bound & {type:'end'; bytes:number});

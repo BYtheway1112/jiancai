@@ -192,6 +192,31 @@ export const createArchiveManifestArgsSchema = z.object({
     owner: safeActorSchema.optional(),
 }).strict();
 
+export const discoverArchiveManifestArgsSchema = z.object({
+    url: z.string().trim().min(1).max(4096),
+    kind: z.enum(['creator', 'collection', 'series', 'mixed']).optional(),
+    limit: z.number().int().positive().max(5000).optional(),
+    since: z.number().int().nonnegative().optional(),
+    until: z.number().int().nonnegative().optional(),
+    keywords: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+    contentType: z.enum(['video', 'image']).optional(),
+    output: safeAliasSchema.optional(),
+    agentId: safeActorSchema.optional(),
+    owner: safeActorSchema.optional(),
+}).strict().refine(data => data.since === undefined || data.until === undefined || data.since <= data.until, {
+    message: 'since must be earlier than or equal to until',
+});
+
+export const syncCommentsFeishuArgsSchema = z.object({
+    input: nonEmptyString.max(4096),
+    targetId: nonEmptyString.max(256),
+    mode: z.enum(['summary', 'selected', 'files']).optional(),
+    maxComments: z.number().int().positive().max(500).optional(),
+    uploadFiles: z.boolean().optional(),
+    agentId: safeActorSchema.optional(),
+    owner: safeActorSchema.optional(),
+}).strict();
+
 export const emptyArgsSchema = z.object({}).strict();
 
 export const methodSchemas = {
@@ -216,6 +241,8 @@ export const methodSchemas = {
     preview_archive_rule: previewArchiveRuleArgsSchema,
     export_obsidian: exportObsidianArgsSchema,
     create_archive_manifest: createArchiveManifestArgsSchema,
+    discover_archive_manifest: discoverArchiveManifestArgsSchema,
+    sync_comments_feishu: syncCommentsFeishuArgsSchema,
     stop: emptyArgsSchema,
     pair: emptyArgsSchema,
     unpair: emptyArgsSchema,
@@ -245,6 +272,8 @@ export const ipcRequestSchema = z.object({
         'preview_archive_rule',
         'export_obsidian',
         'create_archive_manifest',
+        'discover_archive_manifest',
+        'sync_comments_feishu',
         'stop',
         'pair',
         'unpair',
@@ -303,6 +332,39 @@ export const fromChromeSchema: z.ZodType<FromChrome> = z.discriminatedUnion('typ
         title: z.string().max(512),
         author: z.string().max(256),
         duration: z.number().nonnegative().max(86400).optional(),
+    }).strict(),
+    z.object({
+        requestId: z.string().min(1).max(128),
+        taskId: z.string().min(1).max(64),
+        platform: platformSchema,
+        generation: z.number().int().positive(),
+        type: z.literal('discover_chunk'),
+        sourcePage: z.string().max(4096),
+        entries: z.array(z.object({
+            id: z.string().min(1).max(64),
+            page: z.string().max(4096),
+            title: z.string().max(512),
+            author: z.string().max(256),
+            platform: platformSchema,
+            contentType: z.enum(['video', 'image']),
+            publishedAt: z.number().finite().optional(),
+            sourcePage: z.string().max(4096),
+        }).strict()).max(200),
+        done: z.boolean(),
+        pages: z.number().int().nonnegative(),
+        truncated: z.boolean(),
+        partial: z.boolean().optional(),
+        partialReason: z.enum(['request_failed', 'cursor_stalled', 'page_loading', 'platform_blocked', 'verification_required']).optional(),
+    }).strict(),
+    z.object({
+        requestId: z.string().min(1).max(128),
+        taskId: z.string().min(1).max(64),
+        platform: platformSchema,
+        generation: z.number().int().positive(),
+        type: z.literal('sync_result'),
+        ok: z.boolean(),
+        result: z.record(z.string(), z.unknown()).optional(),
+        error: z.string().max(2048).optional(),
     }).strict(),
     z.object({
         ...boundFields,

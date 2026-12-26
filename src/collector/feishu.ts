@@ -124,12 +124,19 @@ export class Feishu {
  }
  async attachment(m:Post['media'][number],base:string){
   const isImage=/图片|封面/.test(m.field);
-  const validate=mediaSourceValidator(m);
-  const src=validate(m.url);
-  if(m.size!==undefined&&!sizeAllowed(m.size))throw new Error(m.size>LIMIT?'超过 20 MB，仅保存链接':'大小无效，未上传');
-  const size=(await headSize(src,validate)) ?? m.size;
-  if(!sizeAllowed(size))throw new Error(size&&size>LIMIT?'超过 20 MB，仅保存链接':'无法确认文件大小，未上传');
-  let file=await downloadMedia(src,size,validate),name=m.name;
+  let file:Blob;
+  let name=m.name;
+  if(m.blob){
+   file=m.blob;
+   if(!sizeAllowed(file.size))throw new Error(file.size>LIMIT?'超过 20 MB，仅保存链接':'文件为空，未上传');
+  }else{
+   const validate=mediaSourceValidator(m);
+   const src=validate(m.url);
+   if(m.size!==undefined&&!sizeAllowed(m.size))throw new Error(m.size>LIMIT?'超过 20 MB，仅保存链接':'大小无效，未上传');
+   const size=(await headSize(src,validate)) ?? m.size;
+   if(!sizeAllowed(size))throw new Error(size&&size>LIMIT?'超过 20 MB，仅保存链接':'无法确认文件大小，未上传');
+   file=await downloadMedia(src,size,validate);
+  }
   if(isImage){const prepared=await prepareImage(file);file=prepared.blob;name=name.replace(/\.[^.]+$/,'.'+prepared.extension);}
   if(!sizeAllowed(file.size))throw new Error('转换后的图片超过 20 MB，仅保存链接');
   const body=new FormData();body.append('file_name',name);body.append('parent_type','bitable_file');body.append('parent_node',base);body.append('size',String(file.size));body.append('file',file,name);
@@ -180,5 +187,27 @@ export class Feishu {
   if(mismatch){const expected=fields[mismatch],received=actual[mismatch];const detail=typeof expected==='number'?`（预期 ${expected}，回读 ${typeof received==='number'||typeof received==='string'&&/^[-+0-9.eE]+$/.test(received)?received:typeof received}）`:'';throw new Error(`记录已写入，但字段回读不一致：${mismatch}${detail}；请检查后重试`);}
   for(const [name,files]of Object.entries(attachments)){const tokens=(actual[name]||[]).map((x:any)=>x.file_token);if(files.some(f=>!tokens.includes(f.file_token)))warnings.push(`${name} 附件回读未通过`);}
   return {recordId,updated:!!existing,warnings};
+ }
+
+ async syncCommentSnapshot(payload:{platform:'xhs'|'dy';workId:string;page?:string;title:string;author:string;extractedAt?:string;comments:any[];files?:{name:string;content:string}[]},target:Target,options:{uploadFiles?:boolean}={}){
+  const identity=payload.platform==='xhs'?{id:'笔记ID',link:'笔记链接',author:'博主昵称',title:'笔记标题'}:{id:'视频ID',link:'视频链接',author:'达人昵称',title:'视频描述'};
+  const rootCount=payload.comments.filter((comment:any)=>!comment.parentId).length;
+  const replyCount=payload.comments.filter((comment:any)=>Boolean(comment.parentId)).length;
+  const links=[...new Set(payload.comments.flatMap((comment:any)=>String(comment.text||'').match(/https?:\/\/[^\s<>"'`]+/gi)||[]))];
+  const summary=payload.comments.slice(0,100).map((comment:any,index:number)=>`${index+1}. ${comment.authorName||'用户'}：${String(comment.text||'').trim()}`).filter(Boolean).join('\n');
+  const fields:Record<string,any>={
+   [identity.id]:payload.workId,
+   ...(payload.page?{[identity.link]:payload.page}:{}),
+   ...(payload.title?{[identity.title]:payload.title}:{}),
+   ...(payload.author?{[identity.author]:payload.author}:{}),
+   '评论总数':payload.comments.length,
+   '一级评论数':rootCount,
+   '回复数':replyCount,
+   '评论区摘要':summary,
+   '评论区链接':links.join('\n'),
+   '评论抓取时间':Date.parse(payload.extractedAt||'')||Date.now(),
+  };
+  const media=(options.uploadFiles!==false?(payload.files||[]):[]).map(file=>({field:'评论区附件',url:'https://local.jiancai.invalid/comment-file',name:file.name,blob:new Blob([file.content],{type:'text/plain;charset=utf-8'}),size:Buffer.byteLength(file.content,'utf8')}));
+  return this.sync({key:`${payload.platform}:${payload.workId}`,platform:payload.platform,id:payload.workId,fields,media,warnings:[]},target,{uploadMedia:true});
  }
 }

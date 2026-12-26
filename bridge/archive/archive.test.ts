@@ -351,11 +351,12 @@ test('directory, commit, and reusable prevent path escape, symlinks, and overwri
         const media1 = await verify(part1, maliciousRow, defaultConfig);
         const rel1 = await commit(root, part1, maliciousRow, media1);
 
-        assert.ok(rel1.startsWith('视频/抖音/7345678901234567891_'));
+        assert.ok(rel1.startsWith('视频/抖音/'));
+        assert.ok(rel1.includes('超长标题测试'));
         assert.ok(!rel1.includes('..'));
         assert.ok(rel1.endsWith('.mp4'));
         // Title portion <= 60 chars
-        const baseName = path.basename(rel1, '.mp4').replace(/^7345678901234567891_/, '');
+        const baseName = path.basename(rel1, '.mp4');
         assert.ok(Array.from(baseName).length <= 60);
 
         // Second commit with identical row must NOT overwrite first file
@@ -372,7 +373,7 @@ test('directory, commit, and reusable prevent path escape, symlinks, and overwri
         const emptyTitleRow: Row = { ...maliciousRow, id: '7345678901234567892', title: '   ///   ' };
         const media3 = await verify(part3, emptyTitleRow, defaultConfig);
         const rel3 = await commit(root, part3, emptyTitleRow, media3);
-        assert.equal(rel3, '视频/抖音/7345678901234567892_无标题.mp4');
+        assert.equal(rel3, '视频/抖音/抖音-7345678901234567892.mp4');
 
         // reusable checks
         const validEntry: Entry = {
