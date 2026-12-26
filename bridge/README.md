@@ -146,10 +146,14 @@ jiancai download --output single --source-ref sample-dy --expected-id 1234567890
 
 ## 6. 临时 MCP 配置
 
-`bridge` 提供 10 个受控 MCP 工具：
+`bridge` 提供 14 个受控 MCP 工具：
 - `jiancai_status`
 - `download_video`
 - `archive_excel`
+- `extract_comments`
+- `resume_comments`
+- `filter_comments`
+- `parse_archive_intent`
 - `get_task`
 - `resume_task`
 - `retry_failed`

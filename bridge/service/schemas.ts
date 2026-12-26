@@ -55,6 +55,15 @@ export const extractCommentsArgsSchema = z.object({
     owner: safeActorSchema.optional(),
 }).strict();
 
+export const resumeCommentsArgsSchema = z.object({
+    url: z.string().trim().min(1).max(4096),
+    expectedId: z.string().trim().min(1).max(64).optional(),
+    limit: z.number().int().positive().max(5000).optional(),
+    output: safeAliasSchema.optional(),
+    agentId: safeActorSchema.optional(),
+    owner: safeActorSchema.optional(),
+}).strict();
+
 export const commentFilterFields = {
     includeKeywords: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
     excludeKeywords: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
@@ -134,6 +143,7 @@ export const methodSchemas = {
     jiancai_status: jiancaiStatusArgsSchema,
     download_video: downloadVideoArgsSchema,
     extract_comments: extractCommentsArgsSchema,
+    resume_comments: resumeCommentsArgsSchema,
     filter_comments: filterCommentsArgsSchema,
     parse_archive_intent: parseArchiveIntentArgsSchema,
     archive_excel: archiveExcelArgsSchema,
@@ -155,6 +165,7 @@ export const ipcRequestSchema = z.object({
         'jiancai_status',
         'download_video',
         'extract_comments',
+        'resume_comments',
         'filter_comments',
         'parse_archive_intent',
         'archive_excel',
@@ -248,7 +259,7 @@ export const fromChromeSchema: z.ZodType<FromChrome> = z.discriminatedUnion('typ
         fetchedCount: z.number().int().nonnegative().optional(),
         hasMore: z.boolean().optional(),
         partial: z.boolean().optional(),
-        partialReason: z.enum(['request_failed', 'cursor_stalled', 'page_loading', 'platform_blocked']).optional(),
+        partialReason: z.enum(['request_failed', 'cursor_stalled', 'page_loading', 'platform_blocked', 'verification_required']).optional(),
         duplicatesRemoved: z.number().int().nonnegative().optional(),
     }).strict(),
     z.object({

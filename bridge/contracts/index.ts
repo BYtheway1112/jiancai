@@ -6,6 +6,7 @@ export type ToolArgs = {
     jiancai_status: {};
     download_video: {url?: string; sourceRef?: string; expectedId?: string; output?: string; agentId?: string; owner?: string};
     extract_comments: {url: string; expectedId?: string; limit?: number; includeReplies?: boolean; output?: string; agentId?: string; owner?: string};
+    resume_comments: {url: string; expectedId?: string; limit?: number; output?: string; agentId?: string; owner?: string};
     filter_comments: {input: string; includeKeywords?: string[]; excludeKeywords?: string[]; author?: string; minLikes?: number; since?: number; until?: number; kind?: 'all'|'root'|'reply'; output?: string; agentId?: string; owner?: string};
     parse_archive_intent: {text: string};
     archive_excel: {input: string; sheets?: string[]; rows?: number[]; output?: string; dryRun?: boolean; agentId?: string; owner?: string};
@@ -86,7 +87,7 @@ export type CommentReadResult = {
     fetchedCount?: number;
     hasMore?: boolean;
     partial?: boolean;
-    partialReason?: 'request_failed'|'cursor_stalled'|'page_loading'|'platform_blocked';
+    partialReason?: 'request_failed'|'cursor_stalled'|'page_loading'|'platform_blocked'|'verification_required';
     duplicatesRemoved?: number;
 };
 

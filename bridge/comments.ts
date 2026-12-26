@@ -1,6 +1,6 @@
 import type {CommentRecord, Platform} from './contracts/index.js';
 
-export type CommentPartialReason = 'request_failed' | 'cursor_stalled' | 'page_loading' | 'platform_blocked';
+export type CommentPartialReason = 'request_failed' | 'cursor_stalled' | 'page_loading' | 'platform_blocked' | 'verification_required';
 
 export type CommentFilter = {
     includeKeywords?: string[];

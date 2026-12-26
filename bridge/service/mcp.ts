@@ -9,6 +9,7 @@ import {
     cancelTaskArgsSchema,
     downloadVideoArgsSchema,
     extractCommentsArgsSchema,
+    resumeCommentsArgsSchema,
     filterCommentsArgsSchema,
     getQueueArgsSchema,
     getReportArgsSchema,
@@ -123,6 +124,20 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
             owner: safeActorSchema.optional(),
         },
         extractCommentsArgsSchema,
+    );
+
+    register(
+        'resume_comments',
+        'Resume comment extraction after the user completes a platform human verification in the paired browser. Existing partial comments are merged and deduplicated, and no verification is bypassed.',
+        {
+            url: z.string().trim().min(1).max(4096),
+            expectedId: z.string().trim().min(1).max(64).optional(),
+            limit: z.number().int().positive().max(5000).optional(),
+            output: safeAliasSchema.optional(),
+            agentId: safeActorSchema.optional(),
+            owner: safeActorSchema.optional(),
+        },
+        resumeCommentsArgsSchema,
     );
 
     register(

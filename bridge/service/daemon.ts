@@ -1,7 +1,7 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
-import type { Archive, Config, Entry, Method, Platform, Row } from '../contracts/index.js';
+import type { Archive, CommentRecord, Config, Entry, Method, Platform, Row } from '../contracts/index.js';
 import { dedupeComments, filterComments, parseArchiveIntent, type CommentFilter } from '../comments.js';
 import { PORT } from '../contracts/index.js';
 import { resolveShortLink, type FetchFn } from '../jobs/network.js';
@@ -687,6 +687,87 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
             ...(match.item.entry.relativePath ? { relativePath: match.item.entry.relativePath } : {}),
         });
 
+        const extractComments = async (args: Record<string, unknown>, resume: boolean): Promise<unknown> => {
+            const rawUrl = String(args.url);
+            const expectedId = typeof args.expectedId === 'string' ? args.expectedId : undefined;
+            const limit = typeof args.limit === 'number' ? args.limit : 1000;
+            // A resume is specifically for the reply pass after human verification.
+            const includeReplies = resume ? true : args.includeReplies !== false;
+            const outputAlias = typeof args.output === 'string' ? args.output : undefined;
+            const agentId = typeof args.agentId === 'string' ? args.agentId : undefined;
+            const owner = typeof args.owner === 'string' ? args.owner : undefined;
+            const config = await getConfig();
+            const archive = await getArchive();
+            let row = parseSourceStrict(archive, rawUrl, expectedId);
+            if (row.page && isSupportedShortLink(row.page, row.platform)) {
+                const resolved = await resolveShortLink(row.page, row.platform, row.id ?? expectedId, {fetchFn: options.fetchFn});
+                const original = row;
+                const canonical = parseSourceStrict(archive, resolved.page, expectedId);
+                row = {...canonical, title: original.title || canonical.title, author: original.author || canonical.author};
+            }
+            if (!row.id || !row.page) throw new BridgeError('unsupported', '评论提取需要包含作品 ID 的平台作品链接');
+
+            const {alias, dir} = await resolveOutputDir(outputAlias, config, {create: true});
+            const safeRoot = await ensureSafeRoot(dir);
+            const commentDir = await ensureSafeRoot(path.join(safeRoot, '评论区'));
+            const stem = `${row.platform === 'xhs' ? '小红书' : '抖音'}-${row.id}-评论`;
+            let previous: CommentArchivePayload | undefined;
+            if (resume) {
+                try {
+                    previous = JSON.parse(await fsp.readFile(path.join(commentDir, `${stem}.json`), 'utf8')) as CommentArchivePayload;
+                    if (previous.workId !== row.id || !Array.isArray(previous.comments)) previous = undefined;
+                } catch {
+                    previous = undefined;
+                }
+            }
+
+            const taskId = `comment-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+            const result = await chrome!.extractComments({taskId, platform: row.platform, expectedId: row.id, page: row.page, limit, includeReplies});
+            const fresh = dedupeComments(result.comments);
+            const merged = previous
+                ? dedupeComments([...(previous.comments as CommentRecord[]), ...fresh.comments])
+                : fresh;
+            const payload: CommentArchivePayload = {
+                platform: row.platform,
+                workId: row.id,
+                page: row.page,
+                title: result.title || previous?.title || row.title,
+                author: result.author || previous?.author || row.author,
+                comments: merged.comments,
+                truncated: result.truncated,
+                extractedAt: new Date().toISOString(),
+                ...(result.pages !== undefined ? {pages: (previous?.pages || 0) + result.pages} : {}),
+                fetchedCount: Math.max(previous?.fetchedCount || 0, result.fetchedCount || 0, merged.comments.length),
+                ...(result.hasMore !== undefined ? {hasMore: result.hasMore} : {}),
+                ...(result.partial !== undefined ? {partial: result.partial} : {}),
+                ...(result.partialReason ? {partialReason: result.partialReason} : {}),
+                duplicatesRemoved: (previous?.duplicatesRemoved || 0) + fresh.duplicatesRemoved + merged.duplicatesRemoved,
+                ...(agentId ? {agentId} : {}),
+                ...(owner ? {owner} : {}),
+            };
+            const files = await writeCommentFiles(commentDir, stem, payload);
+            return {
+                platform: row.platform,
+                workId: row.id,
+                title: payload.title,
+                author: payload.author,
+                count: payload.comments.length,
+                fetchedCount: payload.fetchedCount,
+                truncated: payload.truncated,
+                ...(payload.pages !== undefined ? {pages: payload.pages} : {}),
+                ...(payload.hasMore !== undefined ? {hasMore: payload.hasMore} : {}),
+                ...(payload.partial !== undefined ? {partial: payload.partial} : {}),
+                ...(payload.partialReason ? {partialReason: payload.partialReason} : {}),
+                duplicatesRemoved: payload.duplicatesRemoved,
+                includeReplies,
+                resumed: resume,
+                ...(previous ? {previousCount: previous.comments.length} : {}),
+                outputAlias: alias,
+                outputDir: commentDir,
+                files,
+            };
+        };
+
         const handleMethod = async (method: Method, args: Record<string, unknown>): Promise<unknown> => {
             switch (method) {
                 case 'jiancai_status': {
@@ -937,84 +1018,8 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                     });
                 }
 
-                case 'extract_comments': {
-                    const rawUrl = String(args.url);
-                    const expectedId = typeof args.expectedId === 'string' ? args.expectedId : undefined;
-                    const limit = typeof args.limit === 'number' ? args.limit : 1000;
-                    const includeReplies = args.includeReplies !== false;
-                    const outputAlias = typeof args.output === 'string' ? args.output : undefined;
-                    const agentId = typeof args.agentId === 'string' ? args.agentId : undefined;
-                    const owner = typeof args.owner === 'string' ? args.owner : undefined;
-                    const config = await getConfig();
-                    const archive = await getArchive();
-                    let row = parseSourceStrict(archive, rawUrl, expectedId);
-                    if (row.page && isSupportedShortLink(row.page, row.platform)) {
-                        const resolved = await resolveShortLink(row.page, row.platform, row.id ?? expectedId, {
-                            fetchFn: options.fetchFn,
-                        });
-                        const original = row;
-                        const canonical = parseSourceStrict(archive, resolved.page, expectedId);
-                        row = {
-                            ...canonical,
-                            title: original.title || canonical.title,
-                            author: original.author || canonical.author,
-                        };
-                    }
-                    if (!row.id || !row.page) {
-                        throw new BridgeError('unsupported', '评论提取需要包含作品 ID 的平台作品链接');
-                    }
-                    const {alias, dir} = await resolveOutputDir(outputAlias, config, {create: true});
-                    const safeRoot = await ensureSafeRoot(dir);
-                    const commentDir = await ensureSafeRoot(path.join(safeRoot, '评论区'));
-                    const taskId = `comment-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-                    const result = await chrome!.extractComments({
-                        taskId,
-                        platform: row.platform,
-                        expectedId: row.id,
-                        page: row.page,
-                        limit,
-                        includeReplies,
-                    });
-                    const normalized = dedupeComments(result.comments);
-                    const payload: CommentArchivePayload = {
-                        platform: row.platform,
-                        workId: row.id,
-                        page: row.page,
-                        title: result.title || row.title,
-                        author: result.author || row.author,
-                        comments: normalized.comments,
-                        truncated: result.truncated,
-                        extractedAt: new Date().toISOString(),
-                        ...(result.pages !== undefined ? {pages: result.pages} : {}),
-                        fetchedCount: result.fetchedCount ?? result.comments.length,
-                        ...(result.hasMore !== undefined ? {hasMore: result.hasMore} : {}),
-                        ...(result.partial !== undefined ? {partial: result.partial} : {}),
-                        ...(result.partialReason ? {partialReason: result.partialReason} : {}),
-                        duplicatesRemoved: (result.duplicatesRemoved || 0) + normalized.duplicatesRemoved,
-                        ...(agentId ? {agentId} : {}),
-                        ...(owner ? {owner} : {}),
-                    };
-                    const stem = `${row.platform === 'xhs' ? '小红书' : '抖音'}-${row.id}-评论`;
-                    const files = await writeCommentFiles(commentDir, stem, payload);
-                    return {
-                        platform: row.platform,
-                        workId: row.id,
-                        title: payload.title,
-                        author: payload.author,
-                        count: payload.comments.length,
-                        fetchedCount: payload.fetchedCount,
-                        truncated: payload.truncated,
-                        ...(payload.pages !== undefined ? {pages: payload.pages} : {}),
-                        ...(payload.hasMore !== undefined ? {hasMore: payload.hasMore} : {}),
-                        ...(payload.partial !== undefined ? {partial: payload.partial} : {}),
-                        ...(payload.partialReason ? {partialReason: payload.partialReason} : {}),
-                        duplicatesRemoved: payload.duplicatesRemoved,
-                        includeReplies,
-                        outputAlias: alias,
-                        outputDir: commentDir,
-                        files,
-                    };
-                }
+                case 'extract_comments': return extractComments(args, false);
+                case 'resume_comments': return extractComments(args, true);
 
                 case 'filter_comments': {
                     const config = await getConfig();

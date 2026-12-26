@@ -205,7 +205,7 @@ async function readCommentsFromPage(
                 });
                 pages += 1;
             } catch {
-                partialReason = 'request_failed';
+                partialReason = barrier() === 'verification' ? 'verification_required' : 'request_failed';
                 break;
             }
             if (!page?.comments?.length) {
@@ -243,7 +243,7 @@ async function readCommentsFromPage(
                         });
                         pages += 1;
                     } catch {
-                        partialReason = 'request_failed';
+                        partialReason = barrier() === 'verification' ? 'verification_required' : 'request_failed';
                         break;
                     }
                     for (const reply of subPage?.comments || []) {
@@ -299,7 +299,7 @@ async function readCommentsFromPage(
             page = await dyCommentRequest('/aweme/v1/web/comment/list/', commentParams, () => getCommentList(commentParams));
             pages += 1;
         } catch {
-            partialReason = 'request_failed';
+            partialReason = barrier() === 'verification' ? 'verification_required' : 'request_failed';
             break;
         }
         if (!page?.comments?.length) {
@@ -335,7 +335,7 @@ async function readCommentsFromPage(
                     replyPage = await dyCommentRequest('/aweme/v1/web/comment/list/reply/', replyParams, () => getCommentReplyList(replyParams));
                     pages += 1;
                 } catch {
-                    partialReason = 'request_failed';
+                    partialReason = barrier() === 'verification' ? 'verification_required' : 'request_failed';
                     break;
                 }
                 for (const reply of replyPage?.comments || []) {
@@ -369,7 +369,12 @@ async function readCommentsFromPage(
 function barrier(): Failure | undefined {
     const text = document.querySelector('[role="dialog"], .login-container, .login-modal, .verify-dialog')?.textContent || '';
     const message = (document.body?.innerText || '').slice(0, 1200);
-    if (document.querySelector('#captcha_container, #secsdk-captcha-drag-wrapper') ||
+    const visible = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector)).some(element => {
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+    });
+    if (visible('#captcha_container, #secsdk-captcha-drag-wrapper') ||
         /请完成安全验证|请完成下列验证|滑动滑块完成/.test(text + message)) return 'verification';
     if (/登录后查看|登录后继续|扫码登录|登录后可观看/.test(text) || /请登录后再查看/.test(message)) return 'login';
     if (/访问频繁|访问受限|访问异常/.test(message)) return 'restricted';

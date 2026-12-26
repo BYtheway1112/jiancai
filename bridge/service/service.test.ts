@@ -444,7 +444,7 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
         );
     });
 
-    it('exposes the 13 MCP tools, validates schemas (including comment filter and intent parsing), and closing MCP adapter does NOT kill daemon', async () => {
+    it('exposes the 14 MCP tools, validates schemas (including comment filter, resume, and intent parsing), and closing MCP adapter does NOT kill daemon', async () => {
         const mcpServer = createMcpServer((method, args) => call(method, args, { home: homeDir }));
         const client = new Client({ name: 'test-agent', version: '1.0.0' });
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -468,6 +468,7 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
             'jiancai_status',
             'list_tasks',
             'parse_archive_intent',
+            'resume_comments',
             'resume_task',
             'retry_failed',
         ]);
