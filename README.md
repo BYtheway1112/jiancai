@@ -13,7 +13,7 @@
 
 **[下载 Chrome 扩展 · v0.8.2](https://github.com/BYtheway1112/jiancai/releases/download/v0.8.2/jiancai-chrome-0.8.2.zip)**　·　**[下载本机 Bridge · v0.8.2](https://github.com/BYtheway1112/jiancai/releases/download/v0.8.2/jiancai-bridge-0.8.2.zip)**　·　[源码压缩包 · v0.8.2](https://github.com/BYtheway1112/jiancai/releases/download/v0.8.2/jiancai-source-0.8.2.zip)
 
-[快速开始](#快速开始) · [核心能力](#核心能力) · [输出与命名](#输出与命名) · [隐私与安全](#隐私与安全) · [v0.8.2 发行版](https://github.com/BYtheway1112/jiancai/releases/tag/v0.8.2)
+[产品导览](#产品导览) · [快速开始](#快速开始) · [核心能力](#核心能力) · [输出与命名](#输出与命名) · [隐私与安全](#隐私与安全) · [v0.8.2 发行版](https://github.com/BYtheway1112/jiancai/releases/tag/v0.8.2)
 
 </div>
 
@@ -21,37 +21,61 @@
 
 <p align="center"><sub>在原帖中勾选第 1、3、5 张直接保存到同一目录。示例插画来自模拟帖子，工具栏与选图面板为简采实际界面。</sub></p>
 
-## 适合谁与核心工作流
+## 产品导览
 
-简采面向需要从**小红书**和**抖音**整理图片参考、视频素材、正文选题或评论样本的创作者、策划、研究人员与内容团队。
+面向小红书与抖音的创作者、策划、研究人员与内容团队：日常在浏览器原帖页即可完成选图下载与多端整理；需要批量视频校验、深度评论归档或 CLI / MCP 控制时，再按需启用本机 **Jiancai Bridge**。
 
-- **日常采集**：在浏览器原帖页完成选图下载、原视频保存、导入 Eagle、同步飞书或导出 Excel，无需配置额外服务。
-- **进阶归档（可选）**：安装并配对本机 **Jiancai Bridge** 后，可通过 CLI、MCP 或中文自然语言在本机执行视频批量下载校验、评论区提取与离线筛选、主页/合集清单发现以及按需导出。
-
-## 核心能力
-
-| 能力 | 触发方式 | 输出结果 |
-| --- | --- | --- |
-| **图片选择下载** | 作品页 **下载**、图片悬停按钮，或快捷键 `Alt+Shift+J` / `Alt+Shift+M` | 单张改名保存、缩略图多选、**仅未存**筛选或整组保存为 JPG/PNG；支持选定本机文件夹与后台队列 |
-| **视频下载与校验** | 作品页 **下载**；或 Bridge `jiancai download` / MCP `download_video` | 扩展直接经 Chrome 下载视频；Bridge 侧支持单条与 Excel 批量下载、失败时回退已配对浏览器补链、FFprobe/FFmpeg 完整性校验与 SHA-256 落盘 |
-| **标题命名与重名处理** | 扩展 **下载任务与偏好**；或 Bridge `save_archive_rule` / `preview_archive_rule` | 扩展图片默认 `{title}_{index}` 并支持跨帖流水号与多种重名策略；Bridge 视频优先以帖子标题命名，缺失标题回退 `<平台>-<作品ID>` |
-| **导入 Eagle（可选）** | 弹窗连接本机 Eagle 后，在作品页点 **Eagle** 或 `Alt+Shift+E` | 将选中的图片或视频连同标题、原始正文、作者、话题标签与原帖链接导入指定文件夹；已收藏素材默认复用，支持 **再收藏一份** |
-| **同步飞书（可选）** | 配置飞书应用与目标表后，点 **飞书** / `Alt+Shift+S`，或 MCP `sync_comments_feishu` | 按平台与图文/视频分表写入作品信息、可获取的互动数据与可选附件（单文件 ≤ 20 MB，超限保留链接）；评论同步仅在显式调用时触发 |
-| **本地采集库与 Excel** | 扩展弹窗 **我的采集库 → 导出 Excel**，或抖音合集 **导出合集 Excel** | 按「小红书视频 / 小红书图文 / 抖音视频 / 抖音图文」分工作表导出 `.xlsx`，保留正文、来源链接与采集时间 |
-| **评论区提取与筛选** | 作品页 **更多 → 导出评论**；或 Bridge `jiancai comments` / MCP `extract_comments`、`resume_comments`、`filter_comments`、`inspect_comment_links` | Bridge 端提取可见评论与可选回复，默认输出 JSON、CSV 与 `*-元数据.json`；支持离线筛选、人机验证后续抓以及去参链接与话题识别（不下载评论媒体） |
-| **主页与合集发现** | 主页 **采集主页作品**、抖音合集 **更多 → 采集合集到飞书 / 导出合集 Excel**；或 MCP `discover_archive_manifest` / `create_archive_manifest` | 扩展端可按数量、已加载或公开可访问范围采集主页与抖音合集；Bridge 端可按数量、日期、关键词、内容类型生成可续跑 JSON/JSONL 清单（仅发现，不自动下载） |
-| **本机任务与 MCP** | Bridge CLI（`status` / `tasks` / `queue` / `task` / `resume` / `retry` / `report` / `cancel`）或 MCP（23 个受控工具） | 任务持久化在本机数据库，支持只读预检、断点续跑、失败重试、统一任务台（`task_console`）与中文意图解析（`parse_archive_intent`） |
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/images/jiancai-feature-collect.svg" width="100%" alt="原帖选图、下载视频与标题命名示意"><br>
+      <strong>原帖选图、下载视频与标题命名</strong><br>
+      在作品页单张改名、多选或按「仅未存」筛图，保存原视频并按模板命名入本地目录。
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/images/jiancai-feature-organize.svg" width="100%" alt="Eagle、飞书与 Excel 的本地整理工作流示意"><br>
+      <strong>Eagle、飞书与 Excel 本地整理</strong><br>
+      连同正文与出处收藏进本机 Eagle、按类型分表同步飞书，或直接导出分工作表 Excel。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/images/jiancai-feature-comments.svg" width="100%" alt="评论区提取、默认 JSON/CSV 输出与按需 Markdown 导出示意"><br>
+      <strong>评论区提取与按需导出 Markdown</strong><br>
+      提取可见评论与回复，默认输出 JSON、CSV 与元数据；Markdown 仅在显式导出时生成。
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/images/jiancai-feature-bridge.svg" width="100%" alt="可选本机 Bridge、MCP、任务控制台与失败重试示意"><br>
+      <strong>可选本机 Bridge、MCP 与任务控制台</strong><br>
+      默认关闭、仅监听 <code>127.0.0.1</code>；配对后支持 23 个 MCP 工具、批量校验与失败重试。
+    </td>
+  </tr>
+</table>
 
 ## 两种使用方式
 
 | 维度 | 仅使用 Chrome 扩展（默认） | Chrome 扩展 + 本机 Bridge / MCP（可选） |
 | --- | --- | --- |
-| **适用场景** | 日常浏览时挑图存图、下视频、收藏 Eagle、同步飞书、整理主页/合集到 Excel | Excel 视频批量落盘验收、深度评论区归档与离线筛选、主页/合集清单发现、按需导出 Obsidian 或在 AI 客户端调用 |
-| **额外环境** | 仅需桌面版 Chrome | 需要 Node.js `>= 22.14.0`（推荐同时安装 FFmpeg / FFprobe） |
-| **触发方式** | 作品页工具栏、图片悬停按钮、快捷键、扩展弹窗 | 本地终端 CLI、stdio MCP 客户端（自然语言或工具调用） |
+| **适用场景** | 日常挑图存图、下视频、收藏 Eagle、同步飞书、导出主页/合集 Excel | Excel 视频批量验收、深度评论归档与离线筛选、主页/合集清单发现、按需导出 Obsidian 或 AI 客户端调用 |
+| **运行环境** | 仅需桌面版 Chrome | 需 Node.js `>= 22.14.0`（推荐安装 FFmpeg / FFprobe） |
+| **使用入口** | 作品页工具栏、图片悬停按钮、快捷键、扩展弹窗 | 本地终端 CLI、stdio MCP 客户端（自然语言或工具调用） |
 | **启用状态** | 安装扩展后即可使用 | 默认关闭，需主动启动服务、授权目录并在弹窗中完成本机配对 |
 
 > 完整配置项、23 个 MCP 工具清单与目录授权说明见 [Bridge 与 MCP 使用指南](./bridge/README.md)。
+
+## 核心能力
+
+| 能力 | 触发方式 | 输出结果 |
+| --- | --- | --- |
+| **图片选择下载** | 作品页 **下载**、图片悬停按钮，或 `Alt+Shift+J` / `Alt+Shift+M` | 单张改名、缩略图多选、**仅未存**筛选或整组保存为 JPG/PNG；支持选定本机目录与后台队列 |
+| **视频下载与校验** | 作品页 **下载**；或 Bridge `jiancai download` / MCP `download_video` | 扩展直接经 Chrome 下载视频；Bridge 支持单条与 Excel 批量下载、失败回退已配对浏览器补链、FFprobe/FFmpeg 校验与 SHA-256 落盘 |
+| **标题命名与重名处理** | 扩展 **下载任务与偏好**；或 Bridge `save_archive_rule` / `preview_archive_rule` | 扩展图片默认 `{title}_{index}`，支持跨帖流水号与多种重名策略；Bridge 视频优先以帖子标题命名，缺失回退 `<平台>-<作品ID>` |
+| **导入 Eagle（可选）** | 弹窗连接本机 Eagle 后，点 **Eagle** 或 `Alt+Shift+E` | 将选中的图片或视频连同标题、原始正文、作者、话题标签与原帖链接导入指定文件夹；已存默认复用，支持 **再收藏一份** |
+| **同步飞书（可选）** | 配置飞书应用与目标表后，点 **飞书** / `Alt+Shift+S`，或 MCP `sync_comments_feishu` | 按平台与图文/视频分表写入作品信息、互动数据与可选附件（单文件 ≤ 20 MB，超限保留链接）；评论同步仅显式触发 |
+| **本地采集库与 Excel** | 弹窗 **我的采集库 → 导出 Excel**，或抖音合集 **导出合集 Excel** | 按「小红书视频 / 小红书图文 / 抖音视频 / 抖音图文」分工作表导出 `.xlsx`，保留正文、来源链接与采集时间 |
+| **评论区提取与筛选** | 作品页 **更多 → 导出评论**；或 Bridge `jiancai comments` / MCP `extract_comments`、`resume_comments`、`filter_comments`、`inspect_comment_links` | Bridge 端提取可见评论与可选回复，默认输出 JSON、CSV 与 `*-元数据.json`（不自动生成 Markdown）；支持离线筛选、验证后续抓及去参链接与话题识别（不下评论媒体） |
+| **主页与合集发现** | 主页 **采集主页作品**、抖音合集 **更多 → 采集合集到飞书 / 导出合集 Excel**；或 MCP `discover_archive_manifest` / `create_archive_manifest` | 扩展端支持按数量、已加载或公开范围采集主页与抖音合集；Bridge 端按数量、日期、关键词、类型生成可续跑 JSON/JSONL 清单（仅发现，不自动下载） |
+| **本机任务与 MCP** | Bridge CLI（`status` / `tasks` / `queue` / `task` / `resume` / `retry` / `report` / `cancel`）或 MCP（23 个受控工具） | 任务持久化在本机数据库，支持只读预检、断点续跑、失败重试、统一任务台（`task_console`）与中文意图解析（`parse_archive_intent`） |
 
 ## 快速开始
 

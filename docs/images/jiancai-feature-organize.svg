@@ -1,0 +1,167 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675" role="img" aria-labelledby="title desc">
+  <title id="title">简采多端本地整理工作流：Eagle、飞书与 Excel</title>
+  <desc id="desc">从小红书或抖音原帖提取图片、视频、正文与来源链接，按需导入本机 Eagle、分表同步飞书多维表格，或直接导出分工作表 Excel。</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F5F9FF"/>
+      <stop offset="100%" stop-color="#E7F0FD"/>
+    </linearGradient>
+    <linearGradient id="postArt" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#DBEAFE"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-8%" y="-8%" width="116%" height="120%">
+      <feDropShadow dx="0" dy="8" stdDeviation="14" flood-color="#1E3A5F" flood-opacity="0.08"/>
+    </filter>
+    <clipPath id="outerClip">
+      <rect x="0" y="0" width="1200" height="675" rx="28"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#outerClip)" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif">
+    <!-- Background -->
+    <rect x="0" y="0" width="1200" height="675" fill="url(#bg)"/>
+    <circle cx="1110" cy="610" r="230" fill="#0C7BF4" opacity="0.06"/>
+    <circle cx="90" cy="110" r="180" fill="#0EA5E9" opacity="0.05"/>
+
+    <!-- Header -->
+    <g transform="translate(48, 34)">
+      <rect x="0" y="6" width="52" height="52" rx="14" fill="#FFFFFF" stroke="#D7E4F5" stroke-width="1.5"/>
+      <g transform="translate(7, 13) scale(0.48)" fill="#0C7BF4">
+        <rect x="13" y="13" width="38" height="38" rx="10" opacity="0.28"/>
+        <rect x="24" y="24" width="38" height="38" rx="10" opacity="0.52"/>
+        <rect x="35" y="35" width="32" height="32" rx="10"/>
+      </g>
+
+      <rect x="68" y="6" width="146" height="30" rx="15" fill="#DCEBFF"/>
+      <text x="141" y="27" text-anchor="middle" font-size="16" font-weight="700" fill="#0A66D6">02 · 多端整理</text>
+
+      <text x="68" y="80" font-size="36" font-weight="700" fill="#0F172A">Eagle · 飞书 · Excel 本地整理</text>
+
+      <rect x="868" y="22" width="236" height="44" rx="22" fill="#FFFFFF" stroke="#CFE0F5" stroke-width="1.5"/>
+      <circle cx="896" cy="44" r="6" fill="#059669"/>
+      <text x="994" y="51" text-anchor="middle" font-size="19" font-weight="600" fill="#1E3A5F">本地优先 · 按需同步</text>
+    </g>
+
+    <!-- Left Source Card -->
+    <g filter="url(#cardShadow)">
+      <rect x="48" y="152" width="332" height="476" rx="22" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1.5"/>
+    </g>
+    <rect x="74" y="176" width="280" height="148" rx="16" fill="url(#postArt)"/>
+    <circle cx="298" cy="214" r="18" fill="#FEF08A"/>
+    <polygon points="74,302 152,232 222,302" fill="#2563EB" opacity="0.62"/>
+    <polygon points="168,302 246,246 354,302" fill="#1D4ED8" opacity="0.52"/>
+    <rect x="74" y="294" width="280" height="30" rx="8" fill="#1E3A8A" opacity="0.52"/>
+    <rect x="88" y="190" width="126" height="30" rx="15" fill="#0F172A" opacity="0.55"/>
+    <text x="151" y="211" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">小红书 / 抖音</text>
+
+    <text x="74" y="362" font-size="24" font-weight="700" fill="#0F172A">原帖素材与元数据</text>
+
+    <!-- Metadata Pills -->
+    <g transform="translate(74, 382)">
+      <rect x="0" y="0" width="280" height="42" rx="11" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+      <circle cx="22" cy="21" r="6" fill="#0C7BF4"/>
+      <text x="40" y="27" font-size="18" font-weight="600" fill="#1E293B">标题、原始正文与作者</text>
+
+      <rect x="0" y="54" width="280" height="42" rx="11" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+      <circle cx="22" cy="75" r="6" fill="#0C7BF4"/>
+      <text x="40" y="81" font-size="18" font-weight="600" fill="#1E293B">话题标签与原帖来源链接</text>
+
+      <rect x="0" y="108" width="280" height="42" rx="11" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+      <circle cx="22" cy="129" r="6" fill="#0C7BF4"/>
+      <text x="40" y="135" font-size="18" font-weight="600" fill="#1E293B">图片 / 视频 · 互动数据</text>
+
+      <rect x="0" y="168" width="280" height="46" rx="13" fill="#EFF6FF"/>
+      <text x="140" y="197" text-anchor="middle" font-size="17" font-weight="700" fill="#0A66D6">我的采集库 · 支持主页 / 合集</text>
+    </g>
+
+    <!-- Fan-out Flow Connectors -->
+    <g fill="none" stroke="#0C7BF4" stroke-width="3.5" stroke-linecap="round">
+      <path d="M380 390 C414 390, 412 224, 448 224"/>
+      <path d="M380 390 L448 390"/>
+      <path d="M380 390 C414 390, 412 556, 448 556"/>
+    </g>
+    <polygon points="444,215 460,224 444,233" fill="#0C7BF4"/>
+    <polygon points="444,381 460,390 444,399" fill="#0C7BF4"/>
+    <polygon points="444,547 460,556 444,565" fill="#0C7BF4"/>
+
+    <!-- Destination 1: Eagle -->
+    <g filter="url(#cardShadow)">
+      <rect x="466" y="152" width="686" height="144" rx="20" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1.5"/>
+    </g>
+    <rect x="492" y="178" width="62" height="62" rx="16" fill="#E8F2FF"/>
+    <!-- Original geometric folder-star icon -->
+    <path d="M506 198 h14 l5 6 h15 a4 4 0 0 1 4 4 v18 a4 4 0 0 1 -4 4 h-34 a4 4 0 0 1 -4 -4 v-24 a4 4 0 0 1 4 -4 z" fill="#0C7BF4"/>
+    <circle cx="534" cy="218" r="5" fill="#FFFFFF"/>
+
+    <text x="572" y="206" font-size="25" font-weight="700" fill="#0F172A">导入本机 Eagle</text>
+    <rect x="756" y="182" width="66" height="28" rx="14" fill="#F1F5F9"/>
+    <text x="789" y="202" text-anchor="middle" font-size="15" font-weight="700" fill="#475569">可选</text>
+    <rect x="942" y="180" width="184" height="32" rx="16" fill="#EFF6FF"/>
+    <text x="1034" y="202" text-anchor="middle" font-size="15" font-weight="700" fill="#0A66D6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">127.0.0.1:41595</text>
+
+    <g transform="translate(572, 228)">
+      <rect x="0" y="0" width="184" height="40" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="92" y="26" text-anchor="middle" font-size="17" font-weight="600" fill="#334155">素材 + 正文 + 出处</text>
+      <rect x="196" y="0" width="152" height="40" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="272" y="26" text-anchor="middle" font-size="17" font-weight="600" fill="#334155">指定目标文件夹</text>
+      <rect x="360" y="0" width="194" height="40" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="457" y="26" text-anchor="middle" font-size="17" font-weight="600" fill="#334155">已存复用 / 再存一份</text>
+    </g>
+
+    <!-- Destination 2: Feishu Bitable -->
+    <g filter="url(#cardShadow)">
+      <rect x="466" y="318" width="686" height="144" rx="20" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1.5"/>
+    </g>
+    <rect x="492" y="344" width="62" height="62" rx="16" fill="#E6F7FB"/>
+    <!-- Original geometric table icon -->
+    <rect x="506" y="358" width="34" height="34" rx="7" fill="none" stroke="#0284C7" stroke-width="3"/>
+    <line x1="506" y1="370" x2="540" y2="370" stroke="#0284C7" stroke-width="2.5"/>
+    <line x1="521" y1="370" x2="521" y2="392" stroke="#0284C7" stroke-width="2.5"/>
+
+    <text x="572" y="372" font-size="25" font-weight="700" fill="#0F172A">同步飞书多维表格</text>
+    <rect x="782" y="348" width="66" height="28" rx="14" fill="#F1F5F9"/>
+    <text x="815" y="368" text-anchor="middle" font-size="15" font-weight="700" fill="#475569">可选</text>
+    <rect x="926" y="346" width="200" height="32" rx="16" fill="#E0F2FE"/>
+    <text x="1026" y="368" text-anchor="middle" font-size="15" font-weight="700" fill="#0369A1">按平台与类型分表</text>
+
+    <g transform="translate(572, 394)">
+      <rect x="0" y="0" width="166" height="40" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="83" y="26" text-anchor="middle" font-size="17" font-weight="600" fill="#334155">自动补列映射</text>
+      <rect x="178" y="0" width="150" height="40" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="253" y="26" text-anchor="middle" font-size="17" font-weight="600" fill="#334155">保留人工列</text>
+      <rect x="340" y="0" width="214" height="40" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="447" y="26" text-anchor="middle" font-size="17" font-weight="600" fill="#334155">附件 ≤20MB / 超限留链</text>
+    </g>
+
+    <!-- Destination 3: Local Excel -->
+    <g filter="url(#cardShadow)">
+      <rect x="466" y="484" width="686" height="144" rx="20" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1.5"/>
+    </g>
+    <rect x="492" y="510" width="62" height="62" rx="16" fill="#ECFDF5"/>
+    <!-- Original geometric sheet icon -->
+    <rect x="506" y="524" width="34" height="34" rx="7" fill="none" stroke="#059669" stroke-width="3"/>
+    <line x1="506" y1="536" x2="540" y2="536" stroke="#059669" stroke-width="2.5"/>
+    <line x1="506" y1="547" x2="540" y2="547" stroke="#059669" stroke-width="2.5"/>
+    <line x1="523" y1="524" x2="523" y2="558" stroke="#059669" stroke-width="2.5"/>
+
+    <text x="572" y="538" font-size="25" font-weight="700" fill="#0F172A">本地导出 Excel（.xlsx）</text>
+    <rect x="914" y="512" width="212" height="32" rx="16" fill="#ECFDF5"/>
+    <text x="1020" y="534" text-anchor="middle" font-size="15" font-weight="700" fill="#047857">支持合集导出 · 离线可用</text>
+
+    <!-- 4 Real Workbook Sheet Tabs -->
+    <g transform="translate(572, 560)">
+      <rect x="0" y="0" width="130" height="40" rx="10" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1.2"/>
+      <text x="65" y="26" text-anchor="middle" font-size="17" font-weight="700" fill="#065F46">小红书视频</text>
+
+      <rect x="142" y="0" width="130" height="40" rx="10" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1.2"/>
+      <text x="207" y="26" text-anchor="middle" font-size="17" font-weight="700" fill="#065F46">小红书图文</text>
+
+      <rect x="284" y="0" width="130" height="40" rx="10" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1.2"/>
+      <text x="349" y="26" text-anchor="middle" font-size="17" font-weight="700" fill="#065F46">抖音视频</text>
+
+      <rect x="426" y="0" width="128" height="40" rx="10" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1.2"/>
+      <text x="490" y="26" text-anchor="middle" font-size="17" font-weight="700" fill="#065F46">抖音图文</text>
+    </g>
+  </g>
+</svg>
