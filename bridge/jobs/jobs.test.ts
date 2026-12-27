@@ -754,7 +754,13 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
                     return new Response(realMp4B, { status: 200, headers: { 'content-length': String(realMp4B.length) } });
                 }
                 if (String(u).includes('needs-browser.mp4')) {
-                    return new Response('forbidden', { status: 403 });
+                    // A platform challenge can be returned as a successful HTML
+                    // response. The scheduler must still fall back to the
+                    // logged-in browser fetch path.
+                    return new Response('<html><title>challenge</title></html>', {
+                        status: 200,
+                        headers: { 'content-type': 'text/html' },
+                    });
                 }
                 return new Response('gone', { status: 404 });
             },

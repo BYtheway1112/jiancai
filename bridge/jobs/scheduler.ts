@@ -57,6 +57,10 @@ const PERMANENT_FAILURES = new Set<string>([
 ]);
 
 const PLATFORM_PAUSE_REASONS = new Set<Failure>(['login', 'verification', 'restricted']);
+// A CDN URL can be reachable from Node but still require the logged-in browser
+// session. HTML challenges, expired signed responses and transient non-media
+// responses must still get one browser-fetch attempt.
+const BROWSER_FALLBACK_DOWNLOAD_KINDS = new Set(['auth_required', 'expired', 'invalid_media', 'transient']);
 const DEFAULT_MAX_ROUNDS = 3;
 const DEFAULT_DENIAL_THRESHOLD = 3;
 const DEFAULT_REVISION_BATCH_INTERVAL = 25;
@@ -1069,6 +1073,7 @@ export class JobScheduler extends EventEmitter {
 
         const maxRounds = this.options.maxRefreshRounds ?? DEFAULT_MAX_ROUNDS;
         let rounds = item.entry.rounds ?? 0;
+        let lastDownloadDetail: string | undefined;
 
         while (rounds < maxRounds) {
             if (signal.aborted || this.stopping || this.cancelledTasks.has(taskId)) return;
@@ -1189,10 +1194,11 @@ export class JobScheduler extends EventEmitter {
                                             signal,
                                         });
                                         if (!r.ok) {
-                                            if (r.kind === 'auth_required') {
+                                            lastDownloadDetail = redactSecrets(r.message).trim().slice(0, 128) || r.kind;
+                                            if (BROWSER_FALLBACK_DOWNLOAD_KINDS.has(r.kind)) {
                                                 needBrowserFetch = true;
                                                 failedDirectUrls.add(cand.url);
-                                            } else if (r.kind === 'expired' || r.kind === 'invalid_media' || r.kind === 'out_of_scope') {
+                                            } else if (r.kind === 'out_of_scope') {
                                                 failedDirectUrls.add(cand.url);
                                             }
                                             if (r.kind === 'rate_limit') {
@@ -1226,8 +1232,13 @@ export class JobScheduler extends EventEmitter {
                                     row: rowForArchive,
                                     route: 'browser',
                                     downloadToPart: async partPath => {
-                                        const bytes = await fetchIndexToPart(cand.index, partPath);
-                                        return { ok: true, bytes };
+                                        try {
+                                            const bytes = await fetchIndexToPart(cand.index, partPath);
+                                            return { ok: true, bytes };
+                                        } catch (error: unknown) {
+                                            lastDownloadDetail = redactSecrets(error instanceof Error ? error.message : String(error)).trim().slice(0, 128) || 'browser_fetch_failed';
+                                            return { ok: false, kind: 'retry_refresh', message: lastDownloadDetail };
+                                        }
                                     },
                                     archive,
                                     config,
@@ -1354,6 +1365,7 @@ export class JobScheduler extends EventEmitter {
                         });
                         return;
                     }
+                    lastDownloadDetail = redactSecrets(err.message).trim().slice(0, 128) || reason;
                 } else {
                     if (rounds >= maxRounds) break;
                 }
@@ -1388,6 +1400,7 @@ export class JobScheduler extends EventEmitter {
         this.options.store.updateItem(taskId, item.idx, {
             status: 'failed',
             reason: 'blocked_download',
+            ...(lastDownloadDetail ? { reasonDetail: lastDownloadDetail } : {}),
             stage: 'download',
             advice: defaultAdviceForReason('blocked_download'),
         });
