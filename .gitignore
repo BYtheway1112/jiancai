@@ -33,3 +33,10 @@ build.sh
 
 bridge/dist/
 .agy-staff/
+
+# Jiancai local runtime state
+*.db
+*.sqlite
+*.sqlite3
+pairing.json
+config.local.json
