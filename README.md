@@ -126,8 +126,7 @@
 
 ---
 
-<details>
-<summary><strong>进阶能力与开发者文档（本机批量服务、AI 客户端接入、扩展设置、隐私与源码构建）</strong></summary>
+## 进阶能力与开发者文档
 
 ### 1. 可选本机 Bridge 与 MCP（进阶批量与自动化）
 
@@ -179,5 +178,3 @@ npm test
 - [简体中文隐私政策](./PRIVACY.CN.md) · [English Privacy Summary](./PRIVACY.md)
 - [开源说明](./NOTICE.md) · [GNU GPL-3.0 许可证](./LICENSE)
 - [问题反馈（GitHub Issues）](https://github.com/BYtheway1112/jiancai/issues) · [全部发行版（Releases）](https://github.com/BYtheway1112/jiancai/releases)
-
-</details>
