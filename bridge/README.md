@@ -158,7 +158,7 @@ jiancai download --output single --source-ref sample-dy --expected-id 1234567890
 - `get_queue`
 - `cancel_task`
 
-在支持 stdio MCP 的客户端（如 Claude Desktop、Codex 等）中添加如下临时配置（将路径替换为本机实际路径）：
+在支持 stdio MCP 的客户端（如 Claude Desktop、MCP 客户端 等）中添加如下临时配置（将路径替换为本机实际路径）：
 
 ```json
 {
