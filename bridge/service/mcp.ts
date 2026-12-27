@@ -122,7 +122,7 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
 
     register(
         'extract_comments',
-        'Read visible comment data from an authorized Xiaohongshu or Douyin work page through the paired browser, including comment text and optional replies, then save JSON and CSV files locally.',
+        'Read visible comment data from an authorized Xiaohongshu or Douyin work page through the paired browser, including comment text and optional replies, then save JSON and CSV files locally. Markdown is created only by an explicit export_obsidian call.',
         {
             url: z.string().trim().min(1).max(4096),
             expectedId: z.string().trim().min(1).max(64).optional(),
@@ -151,7 +151,7 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
 
     register(
         'filter_comments',
-        'Filter an existing local comment JSON archive by keywords, author, likes, time, or root/reply kind and write new JSON, CSV, and Markdown files without making platform requests.',
+        'Filter an existing local comment JSON archive by keywords, author, likes, time, or root/reply kind and write new JSON and CSV files without making platform requests. Markdown is created only by an explicit export_obsidian call.',
         {
             input: z.string().trim().min(1).max(4096),
             includeKeywords: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
@@ -313,7 +313,7 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
 
     register(
         'sync_comments_feishu',
-        'Explicitly sync a local comment archive to a configured Feishu table. It writes comment counts, a bounded comment summary and detected links, with optional JSON/CSV/Markdown files as Feishu attachments. Ordinary video downloads never call this tool.',
+        'Explicitly sync a local comment archive to a configured Feishu table. It writes comment counts, a bounded comment summary and detected links, with optional JSON/CSV files as Feishu attachments. Ordinary video downloads never call this tool.',
         {
             input: z.string().trim().min(1).max(4096),
             targetId: z.string().trim().min(1).max(256),

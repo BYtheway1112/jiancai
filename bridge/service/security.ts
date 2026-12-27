@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Config, Platform } from '../contracts/index.js';
 
-export const VERSION = '0.8.0';
+export const VERSION = '0.8.1';
 export const SINGLE_TASKS_SUBDIR = '单条任务';
 
 export class BridgeError extends Error {
@@ -60,12 +60,23 @@ export function getHome(override?: string): string {
 export async function ensureHomeDir(home: string): Promise<void> {
     await fsp.mkdir(home, { recursive: true, mode: 0o700 });
     const st = await fsp.lstat(home);
-    if (!st.isDirectory() || st.uid !== process.getuid?.() || home === os.homedir() || home === path.parse(home).root)
+    if (!st.isDirectory() || home === os.homedir() || home === path.parse(home).root)
         throw new BridgeError('unsafe_home','请指定当前用户独享的服务配置子目录');
-    await fsp.chmod(home, 0o700);
+    // Windows has no POSIX uid ownership check. The dedicated home directory
+    // is still required, while chmod is kept for Unix installations.
+    if (process.platform !== 'win32') {
+        if (typeof process.getuid === 'function' && typeof st.uid === 'number' && st.uid !== process.getuid()) {
+            throw new BridgeError('unsafe_home','请指定当前用户独享的服务配置子目录');
+        }
+        await fsp.chmod(home, 0o700);
+    }
 }
 
-export function getSocketPath(home: string): string {
+export function getSocketPath(home: string, platform = process.platform): string {
+    if (platform === 'win32') {
+        const name = crypto.createHash('sha256').update(path.resolve(home), 'utf8').digest('hex').slice(0, 32);
+        return `\\\\.\\pipe\\jiancai-${name}`;
+    }
     return path.join(home, 'ipc.sock');
 }
 

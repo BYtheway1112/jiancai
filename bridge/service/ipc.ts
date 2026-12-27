@@ -7,6 +7,10 @@ import { BridgeError, safeError } from './security.js';
 
 const MAX_IPC_LINE_BYTES = 1024 * 1024; // 1 MiB
 
+function isNamedPipePath(value: string): boolean {
+    return value.startsWith('\\\\.\\pipe\\');
+}
+
 export type IpcHandler = (method: Method, args: Record<string, unknown>) => Promise<unknown>;
 
 export type IpcResponseEnvelope =
@@ -25,7 +29,8 @@ export class IpcServer {
     }
 
     async listen(): Promise<void> {
-        await fsp.mkdir(path.dirname(this.socketPath), { recursive: true, mode: 0o700 });
+        const namedPipe = isNamedPipePath(this.socketPath);
+        if (!namedPipe) await fsp.mkdir(path.dirname(this.socketPath), { recursive: true, mode: 0o700 });
         await this.cleanupStaleSocket();
 
         this.server = net.createServer(socket => {
@@ -75,12 +80,19 @@ export class IpcServer {
             this.server!.listen(this.socketPath);
         });
 
-        try {
-            await fsp.chmod(this.socketPath, 0o600);
-        } catch { /* ignore */ }
+        if (!namedPipe) {
+            try {
+                await fsp.chmod(this.socketPath, 0o600);
+            } catch { /* ignore */ }
+        }
     }
 
     private async cleanupStaleSocket(): Promise<void> {
+        if (isNamedPipePath(this.socketPath)) {
+            const alive = await this.probeEndpoint();
+            if (alive) throw new BridgeError('already_running', 'Another jiancai service instance is already listening');
+            return;
+        }
         try {
             if (!(await fsp.lstat(this.socketPath)).isSocket()) throw new BridgeError('ipc_conflict','IPC path is occupied by another file');
         } catch (err: unknown) {
@@ -88,7 +100,19 @@ export class IpcServer {
             throw err;
         }
         // Probe if another daemon is actively listening.
-        const alive = await new Promise<boolean>(resolve => {
+        const alive = await this.probeEndpoint();
+        if (alive) {
+            throw new BridgeError('already_running', 'Another jiancai service instance is already listening');
+        }
+        try {
+            await fsp.unlink(this.socketPath);
+        } catch (err: unknown) {
+            if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+        }
+    }
+
+    private probeEndpoint(): Promise<boolean> {
+        return new Promise<boolean>(resolve => {
             const client = net.createConnection(this.socketPath);
             const timer = setTimeout(() => {
                 client.destroy();
@@ -104,14 +128,6 @@ export class IpcServer {
                 resolve(false);
             });
         });
-        if (alive) {
-            throw new BridgeError('already_running', 'Another jiancai service instance is already listening');
-        }
-        try {
-            await fsp.unlink(this.socketPath);
-        } catch (err: unknown) {
-            if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
-        }
     }
 
     private async handleLine(socket: net.Socket, line: string): Promise<void> {
@@ -160,8 +176,10 @@ export class IpcServer {
             this.server = null;
             await new Promise<void>(resolve => srv.close(() => resolve()));
         }
-        try {
-            await fsp.unlink(this.socketPath);
-        } catch { /* ignore */ }
+        if (!isNamedPipePath(this.socketPath)) {
+            try {
+                await fsp.unlink(this.socketPath);
+            } catch { /* ignore */ }
+        }
     }
 }

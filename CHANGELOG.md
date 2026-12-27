@@ -1,5 +1,11 @@
 # 变更记录
 
+# 0.8.1 — 2026-12-27 Windows Bridge 与评论输出修复
+
+- Windows 使用按配置目录派生的命名管道承载 Bridge IPC，避免 Unix socket 文件操作和 POSIX 用户检查阻断启动。
+- 普通评论采集与筛选只生成 JSON、CSV 和元数据 JSON。Markdown 仅由显式 `export_obsidian` 生成。
+- 增加 Windows IPC 端点和评论文件输出回归测试。
+
 ## 0.8.0 — 2026-12-26 采集发现、评论同步和标题命名
 
 - 新增 MCP `discover_archive_manifest`，通过已配对的 Ego Lite 打开创作者主页、抖音合集或系列入口，分页发现限定数量的作品，按关键词、时间和内容类型过滤，并保存 JSON/JSONL 可续跑清单。发现不会启动下载，也不会执行历史 323 条任务。

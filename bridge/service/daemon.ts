@@ -256,34 +256,6 @@ function commentCsv(result: {comments: Array<Record<string, unknown>>}): string 
     return rows.map(row => row.map(csvCell).join(',')).join('\n') + '\n';
 }
 
-function commentMarkdown(result: {platform: string; workId: string; title: string; author: string; comments: Array<Record<string, unknown>>; truncated: boolean; partial?: boolean; partialReason?: string; pages?: number; hasMore?: boolean}): string {
-    const lines = [
-        '# 评论区归档',
-        '',
-        `- 平台：${result.platform}`,
-        `- 作品 ID：${result.workId}`,
-        `- 标题：${result.title || '未取得'}`,
-        `- 作者：${result.author || '未取得'}`,
-        `- 评论数：${result.comments.length}${result.truncated ? '（达到本次上限）' : ''}`,
-        ...(result.pages !== undefined ? [`- 读取页数：${result.pages}`] : []),
-        ...(result.hasMore !== undefined ? [`- 平台仍有更多：${result.hasMore ? '是' : '否'}`] : []),
-        ...(result.partial ? [`- 抓取状态：部分完成${result.partialReason ? `（${result.partialReason}）` : ''}`] : []),
-        '',
-    ];
-    for (const [index, comment] of result.comments.entries()) {
-        const prefix = comment.parentId ? `回复 ${comment.parentId}` : '一级评论';
-        lines.push(`## ${index + 1}. ${prefix}`);
-        lines.push('');
-        lines.push(String(comment.text || ''));
-        lines.push('');
-        lines.push(`- 评论 ID：${comment.id}`);
-        if (comment.authorName) lines.push(`- 用户：${comment.authorName}`);
-        if (comment.likes !== undefined) lines.push(`- 点赞：${comment.likes}`);
-        lines.push('');
-    }
-    return lines.join('\n');
-}
-
 type CommentArchivePayload = {
     platform: string;
     workId: string;
@@ -302,17 +274,15 @@ type CommentArchivePayload = {
     [key: string]: unknown;
 };
 
-async function writeCommentFiles(commentDir: string, stem: string, payload: CommentArchivePayload): Promise<{json: string; csv: string; markdown: string}> {
+export async function writeCommentFiles(commentDir: string, stem: string, payload: CommentArchivePayload): Promise<{json: string; csv: string}> {
     const jsonPath = path.join(commentDir, `${stem}.json`);
     const csvPath = path.join(commentDir, `${stem}.csv`);
-    const mdPath = path.join(commentDir, `${stem}.md`);
     await fsp.writeFile(jsonPath, JSON.stringify(payload, null, 2) + '\n', {mode: 0o600});
     await fsp.writeFile(csvPath, commentCsv(payload), {mode: 0o600});
-    await fsp.writeFile(mdPath, commentMarkdown(payload), {mode: 0o600});
-    return {json: jsonPath, csv: csvPath, markdown: mdPath};
+    return {json: jsonPath, csv: csvPath};
 }
 
-async function writeMetadataSnapshot(commentDir: string, stem: string, payload: CommentArchivePayload, files: {json: string; csv: string; markdown: string}): Promise<string> {
+async function writeMetadataSnapshot(commentDir: string, stem: string, payload: CommentArchivePayload, files: {json: string; csv: string}): Promise<string> {
     const metadataPath = path.join(commentDir, `${stem}-元数据.json`);
     const metadata = {
         platform: payload.platform,
