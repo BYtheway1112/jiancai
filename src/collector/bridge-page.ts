@@ -474,7 +474,7 @@ async function discoverPosts(platform: Platform, data: {page: string; kind: 'cre
 }
 
 export function registerArchiveReader(platform: Platform) {
-    // Comment extraction uses the browser-native message channel. Ego Lite's
+    // Comment extraction uses the browser-native message channel. 已配对浏览器's
     // webext-core wrapper can lose the response for background-created tabs,
     // while the native runtime channel reliably carries the async result.
     browser.runtime.onMessage.addListener((message: any) => {

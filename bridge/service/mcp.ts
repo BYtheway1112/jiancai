@@ -288,7 +288,7 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
 
     register(
         'create_archive_manifest',
-        'Create a safe, resumable local manifest for an explicitly supplied creator, collection, series or mixed URL list. It never opens a page or starts the 323-item historical task.',
+        'Create a safe, resumable local manifest for an explicitly supplied creator, collection, series or mixed URL list. It never opens a page or starts the unrequested batch task.',
         {urls: z.array(z.string().trim().min(1).max(4096)).min(1).max(5000), output: safeAliasSchema.optional(), kind: z.enum(['creator', 'collection', 'series', 'mixed']).optional(), title: z.string().trim().max(512).optional(), author: z.string().trim().max(256).optional(), agentId: safeActorSchema.optional(), owner: safeActorSchema.optional()},
         createArchiveManifestArgsSchema,
     );

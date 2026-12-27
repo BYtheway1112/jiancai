@@ -187,9 +187,9 @@ jiancai download --output single --source-ref sample-dy --expected-id 1234567890
 - “打开这个抖音主页，发现最近 20 条作品，按标题筛选后做成可续跑清单，不要下载。”
 - “把这个评论 JSON 的摘要和评论文件同步到指定飞书目标表。”
 
-`create_archive_manifest` 只处理明确传入的 URL 列表。`discover_archive_manifest` 会通过已配对浏览器打开创作者主页、抖音合集或系列页面，按数量、日期、关键词和内容类型筛选并生成清单，但不会自动下载，也不会执行历史 323 条下载任务。
+`create_archive_manifest` 只处理明确传入的 URL 列表。`discover_archive_manifest` 会通过已配对浏览器打开创作者主页、抖音合集或系列页面，按数量、日期、关键词和内容类型筛选并生成清单，但不会自动下载，也不会执行未经明确提交的批量任务。
 
-在支持 stdio MCP 的客户端（如 Claude Desktop、Codex 等）中添加如下临时配置（将路径替换为本机实际路径）：
+在支持 stdio MCP 的客户端（如 Claude Desktop、MCP 客户端 等）中添加如下临时配置（将路径替换为本机实际路径）：
 
 ```json
 {

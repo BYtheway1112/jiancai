@@ -1116,7 +1116,7 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
         const submit = await call('archive_excel', { input: 'synthetic_323.xlsx' }, { home });
         assert.equal(submit.totalRows, 323);
 
-        // Agent waits via get_task(sinceRevision, waitMs) with zero row-by-row intervention!
+        // The client waits via get_task(sinceRevision, waitMs) with zero row-by-row intervention!
         let getTaskCalls = 0;
         let maxSummaryBytes = 0;
         let summary = await call('get_task', { taskId: submit.taskId }, { home });
