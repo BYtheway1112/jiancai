@@ -1,257 +1,214 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675" role="img" aria-labelledby="title desc">
-  <title id="title">简采原帖选图、下载视频与标题命名示意</title>
-  <desc id="desc">在小红书或抖音作品页按需多选图片、按仅未存筛选、下载原视频，并使用标题模板和后台队列保存到本机目录。</desc>
+  <title id="title">看到好内容，顺手收好</title>
+  <desc id="desc">在小红书或抖音作品页按需勾选需要的图片，自动识别已存项并按帖子标题命名保存，也能顺手收下原视频。</desc>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#F5F9FF"/>
-      <stop offset="100%" stop-color="#E7F0FD"/>
+    <linearGradient id="bg1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F6FAFF"/>
+      <stop offset="100%" stop-color="#E7F0FE"/>
     </linearGradient>
-    <linearGradient id="brandBtn" x1="0" y1="0" x2="1" y2="0">
+    <linearGradient id="btn1" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#0C7BF4"/>
       <stop offset="100%" stop-color="#2563EB"/>
     </linearGradient>
-    <linearGradient id="artSky1" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="art1" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#76A8F8"/>
       <stop offset="100%" stop-color="#DCEBFF"/>
     </linearGradient>
-    <linearGradient id="artSky2" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="art2" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#6DD0D9"/>
       <stop offset="100%" stop-color="#DFF7F4"/>
     </linearGradient>
-    <linearGradient id="artSky3" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#5B8FF9"/>
-      <stop offset="100%" stop-color="#C8DEFF"/>
-    </linearGradient>
-    <linearGradient id="artSky4" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="art3" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#F6B89E"/>
       <stop offset="100%" stop-color="#FCE7D9"/>
     </linearGradient>
-    <linearGradient id="artSky5" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#6B78C9"/>
-      <stop offset="100%" stop-color="#D4D9F8"/>
-    </linearGradient>
-    <linearGradient id="artSky6" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="art4" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#87B89C"/>
       <stop offset="100%" stop-color="#E0F0E6"/>
     </linearGradient>
-    <filter id="cardShadow" x="-8%" y="-8%" width="116%" height="120%">
+    <linearGradient id="art5" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6B78C9"/>
+      <stop offset="100%" stop-color="#D4D9F8"/>
+    </linearGradient>
+    <linearGradient id="art6" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E9B96E"/>
+      <stop offset="100%" stop-color="#FDF0D5"/>
+    </linearGradient>
+    <filter id="shadow1" x="-8%" y="-8%" width="116%" height="120%">
       <feDropShadow dx="0" dy="8" stdDeviation="14" flood-color="#1E3A5F" flood-opacity="0.08"/>
     </filter>
-    <clipPath id="outerClip">
+    <clipPath id="outer1">
       <rect x="0" y="0" width="1200" height="675" rx="28"/>
     </clipPath>
-    <clipPath id="thumbClip1"><rect x="74" y="294" width="144" height="106" rx="12"/></clipPath>
-    <clipPath id="thumbClip2"><rect x="231" y="294" width="144" height="106" rx="12"/></clipPath>
-    <clipPath id="thumbClip3"><rect x="388" y="294" width="144" height="106" rx="12"/></clipPath>
-    <clipPath id="thumbClip4"><rect x="74" y="414" width="144" height="106" rx="12"/></clipPath>
-    <clipPath id="thumbClip5"><rect x="231" y="414" width="144" height="106" rx="12"/></clipPath>
-    <clipPath id="thumbClip6"><rect x="388" y="414" width="144" height="106" rx="12"/></clipPath>
+    <clipPath id="t1"><rect x="78" y="274" width="164" height="114" rx="12"/></clipPath>
+    <clipPath id="t2"><rect x="260" y="274" width="164" height="114" rx="12"/></clipPath>
+    <clipPath id="t3"><rect x="442" y="274" width="164" height="114" rx="12"/></clipPath>
+    <clipPath id="t4"><rect x="78" y="406" width="164" height="114" rx="12"/></clipPath>
+    <clipPath id="t5"><rect x="260" y="406" width="164" height="114" rx="12"/></clipPath>
+    <clipPath id="t6"><rect x="442" y="406" width="164" height="114" rx="12"/></clipPath>
   </defs>
 
-  <g clip-path="url(#outerClip)" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif">
-    <!-- Background -->
-    <rect x="0" y="0" width="1200" height="675" fill="url(#bg)"/>
-    <circle cx="1100" cy="70" r="240" fill="#0C7BF4" opacity="0.06"/>
-    <circle cx="110" cy="640" r="200" fill="#3B82F6" opacity="0.05"/>
+  <g clip-path="url(#outer1)" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, sans-serif">
+    <rect x="0" y="0" width="1200" height="675" fill="url(#bg1)"/>
+    <circle cx="1110" cy="70" r="240" fill="#0C7BF4" opacity="0.06"/>
+    <circle cx="90" cy="640" r="200" fill="#3B82F6" opacity="0.05"/>
 
     <!-- Header -->
-    <g transform="translate(48, 34)">
-      <!-- Jiancai logo mark -->
-      <rect x="0" y="6" width="52" height="52" rx="14" fill="#FFFFFF" stroke="#D7E4F5" stroke-width="1.5"/>
-      <g transform="translate(7, 13) scale(0.48)" fill="#0C7BF4">
+    <g transform="translate(52, 34)">
+      <rect x="0" y="8" width="52" height="52" rx="14" fill="#FFFFFF" stroke="#D7E4F5" stroke-width="1.5"/>
+      <g transform="translate(7, 15) scale(0.48)" fill="#0C7BF4">
         <rect x="13" y="13" width="38" height="38" rx="10" opacity="0.28"/>
         <rect x="24" y="24" width="38" height="38" rx="10" opacity="0.52"/>
         <rect x="35" y="35" width="32" height="32" rx="10"/>
       </g>
 
-      <!-- Stage pill -->
-      <rect x="68" y="6" width="146" height="30" rx="15" fill="#DCEBFF"/>
-      <text x="141" y="27" text-anchor="middle" font-size="16" font-weight="700" fill="#0A66D6">01 · 原帖采集</text>
+      <rect x="70" y="6" width="132" height="30" rx="15" fill="#DCEBFF"/>
+      <text x="136" y="27" text-anchor="middle" font-size="16" font-weight="700" fill="#0A66D6">01 · 顺手收藏</text>
 
-      <!-- Main headline -->
-      <text x="68" y="80" font-size="36" font-weight="700" fill="#0F172A">原帖选图 · 下载视频 · 标题命名</text>
+      <text x="70" y="82" font-size="36" font-weight="700" fill="#0F172A">看到好内容，顺手收好</text>
 
-      <!-- Right status badge -->
-      <rect x="884" y="22" width="220" height="44" rx="22" fill="#FFFFFF" stroke="#CFE0F5" stroke-width="1.5"/>
-      <circle cx="912" cy="44" r="6" fill="#0C7BF4"/>
-      <text x="1002" y="51" text-anchor="middle" font-size="19" font-weight="600" fill="#1E3A5F">仅需 Chrome 扩展</text>
+      <rect x="868" y="24" width="228" height="44" rx="22" fill="#FFFFFF" stroke="#CFE0F5" stroke-width="1.5"/>
+      <circle cx="896" cy="46" r="6" fill="#0C7BF4"/>
+      <text x="990" y="53" text-anchor="middle" font-size="18" font-weight="600" fill="#1E3A5F">小红书 · 抖音通用</text>
     </g>
 
-    <!-- Left Card: Post Toolbar + Multi-select Panel -->
-    <g filter="url(#cardShadow)">
-      <rect x="48" y="148" width="510" height="482" rx="22" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1.5"/>
+    <!-- Left Card: Abstract Browser Window -->
+    <g filter="url(#shadow1)">
+      <rect x="52" y="150" width="582" height="480" rx="22" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1.5"/>
     </g>
 
-    <!-- Simulated Post Toolbar Strip -->
-    <rect x="74" y="172" width="458" height="52" rx="14" fill="#F1F6FD" stroke="#E0EAF7" stroke-width="1"/>
-    <rect x="86" y="182" width="90" height="32" rx="16" fill="#0C7BF4"/>
-    <text x="131" y="204" text-anchor="middle" font-size="17" font-weight="700" fill="#FFFFFF">↓ 下载</text>
-    <rect x="184" y="182" width="70" height="32" rx="16" fill="#526C86" opacity="0.72"/>
-    <text x="219" y="204" text-anchor="middle" font-size="17" font-weight="600" fill="#FFFFFF">飞书</text>
-    <rect x="262" y="182" width="80" height="32" rx="16" fill="#526C86" opacity="0.72"/>
-    <text x="302" y="204" text-anchor="middle" font-size="17" font-weight="600" fill="#FFFFFF">Eagle</text>
-    <rect x="350" y="182" width="76" height="32" rx="16" fill="#526C86" opacity="0.72"/>
-    <text x="388" y="204" text-anchor="middle" font-size="17" font-weight="600" fill="#FFFFFF">更多…</text>
-    <text x="486" y="204" text-anchor="middle" font-size="17" font-weight="700" fill="#475569">3 / 6</text>
+    <!-- Browser Top Bar -->
+    <path d="M52 172 a22 22 0 0 1 22 -22 h538 a22 22 0 0 1 22 22 v22 h-582 z" fill="#F4F8FD"/>
+    <line x1="52" y1="194" x2="634" y2="194" stroke="#E2ECF7" stroke-width="1"/>
+    <circle cx="78" cy="172" r="5.5" fill="#CBD5E1"/>
+    <circle cx="96" cy="172" r="5.5" fill="#CBD5E1"/>
+    <circle cx="114" cy="172" r="5.5" fill="#CBD5E1"/>
+    <rect x="198" y="160" width="290" height="24" rx="12" fill="#FFFFFF" stroke="#DCE7F5" stroke-width="1"/>
+    <text x="343" y="177" text-anchor="middle" font-size="13.5" font-weight="600" fill="#64748B">小红书 / 抖音 作品页</text>
 
-    <!-- Selection Mode Tabs -->
-    <rect x="74" y="238" width="458" height="42" rx="12" fill="#F4F7FB"/>
-    <text x="128" y="265" text-anchor="middle" font-size="17" font-weight="600" fill="#64748B">单张</text>
-    <rect x="184" y="243" width="102" height="32" rx="9" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1"/>
-    <text x="235" y="265" text-anchor="middle" font-size="17" font-weight="700" fill="#0C7BF4">多选</text>
-    <text x="344" y="265" text-anchor="middle" font-size="17" font-weight="600" fill="#64748B">全部 6</text>
-    <rect x="406" y="244" width="116" height="30" rx="15" fill="#E6F2FF"/>
-    <text x="464" y="265" text-anchor="middle" font-size="16" font-weight="700" fill="#0A66D6">仅未存</text>
+    <!-- Floating Action Strip inside Post -->
+    <rect x="78" y="208" width="528" height="50" rx="14" fill="#F1F6FD" stroke="#E0EAF7" stroke-width="1"/>
+    <rect x="90" y="217" width="106" height="32" rx="16" fill="#0C7BF4"/>
+    <text x="143" y="239" text-anchor="middle" font-size="16" font-weight="700" fill="#FFFFFF">挑图保存</text>
+    <rect x="206" y="217" width="82" height="32" rx="16" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1"/>
+    <text x="247" y="239" text-anchor="middle" font-size="15.5" font-weight="600" fill="#334155">只看未存</text>
+    <rect x="298" y="217" width="76" height="32" rx="16" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1"/>
+    <text x="336" y="239" text-anchor="middle" font-size="15.5" font-weight="600" fill="#334155">收整组</text>
+    <rect x="492" y="219" width="100" height="28" rx="14" fill="#E6F2FF"/>
+    <text x="542" y="238" text-anchor="middle" font-size="15" font-weight="700" fill="#0A66D6">已选 3 张</text>
 
-    <!-- 3x2 Abstract Thumbnail Cards -->
-    <!-- Card 1 (Selected) -->
-    <g clip-path="url(#thumbClip1)">
-      <rect x="74" y="294" width="144" height="106" fill="url(#artSky1)"/>
-      <circle cx="182" cy="322" r="14" fill="#FDE047"/>
-      <polygon points="74,380 126,332 174,380" fill="#3B62A8"/>
-      <polygon points="130,380 176,342 218,380" fill="#25447D"/>
-      <rect x="74" y="376" width="144" height="24" fill="#1E3A6E"/>
+    <!-- 3x2 Abstract Material Cards -->
+    <!-- Card 1: Selected -->
+    <g clip-path="url(#t1)">
+      <rect x="78" y="274" width="164" height="114" fill="url(#art1)"/>
+      <circle cx="202" cy="304" r="15" fill="#FDE047"/>
+      <polygon points="78,366 138,314 192,366" fill="#3B62A8"/>
+      <polygon points="146,366 196,326 242,366" fill="#25447D"/>
+      <rect x="78" y="362" width="164" height="26" fill="#1E3A6E"/>
     </g>
-    <rect x="74" y="294" width="144" height="106" rx="12" fill="none" stroke="#0C7BF4" stroke-width="3.5"/>
-    <rect x="82" y="302" width="24" height="22" rx="6" fill="#0F172A" opacity="0.65"/>
-    <text x="94" y="318" text-anchor="middle" font-size="14" font-weight="700" fill="#FFFFFF">1</text>
-    <circle cx="198" cy="314" r="12" fill="#0C7BF4"/>
-    <path d="M192 314 l4 4 l8 -8" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="78" y="274" width="164" height="114" rx="12" fill="none" stroke="#0C7BF4" stroke-width="3.5"/>
+    <circle cx="220" cy="296" r="13" fill="#0C7BF4"/>
+    <path d="M214 296 l4.2 4.2 l8.3 -8.4" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
 
-    <!-- Card 2 (Already Saved) -->
-    <g clip-path="url(#thumbClip2)">
-      <rect x="231" y="294" width="144" height="106" fill="url(#artSky2)"/>
-      <circle cx="272" cy="322" r="13" fill="#FEF08A"/>
-      <path d="M231 366 Q275 344 316 364 T375 358 L375 400 L231 400 Z" fill="#2A9D8F"/>
+    <!-- Card 2: Already Saved -->
+    <g clip-path="url(#t2)">
+      <rect x="260" y="274" width="164" height="114" fill="url(#art2)"/>
+      <circle cx="304" cy="306" r="14" fill="#FEF08A"/>
+      <path d="M260 352 Q312 328 360 350 T424 344 L424 388 L260 388 Z" fill="#2A9D8F"/>
     </g>
-    <rect x="231" y="294" width="144" height="106" rx="12" fill="none" stroke="#CBD5E1" stroke-width="1.5"/>
-    <rect x="239" y="302" width="24" height="22" rx="6" fill="#0F172A" opacity="0.58"/>
-    <text x="251" y="318" text-anchor="middle" font-size="14" font-weight="700" fill="#FFFFFF">2</text>
-    <rect x="319" y="370" width="48" height="22" rx="11" fill="#0F172A" opacity="0.68"/>
-    <text x="343" y="386" text-anchor="middle" font-size="13" font-weight="600" fill="#FFFFFF">已存</text>
+    <rect x="260" y="274" width="164" height="114" rx="12" fill="none" stroke="#CBD5E1" stroke-width="1.5"/>
+    <rect x="352" y="356" width="62" height="24" rx="12" fill="#0F172A" opacity="0.72"/>
+    <text x="383" y="373" text-anchor="middle" font-size="13.5" font-weight="700" fill="#FFFFFF">已存过</text>
 
-    <!-- Card 3 (Selected + Current) -->
-    <g clip-path="url(#thumbClip3)">
-      <rect x="388" y="294" width="144" height="106" fill="url(#artSky3)"/>
-      <circle cx="494" cy="322" r="14" fill="#FDE047"/>
-      <polygon points="388,378 446,326 498,378" fill="#2E5496"/>
-      <polygon points="452,374 472,334 484,374" fill="#FFFFFF"/>
-      <rect x="388" y="374" width="144" height="26" fill="#1D4ED8" opacity="0.72"/>
+    <!-- Card 3: Selected -->
+    <g clip-path="url(#t3)">
+      <rect x="442" y="274" width="164" height="114" fill="url(#art3)"/>
+      <circle cx="546" cy="308" r="16" fill="#FFF7ED"/>
+      <path d="M442 356 Q498 326 550 354 T606 346 L606 388 L442 388 Z" fill="#C26D53"/>
     </g>
-    <rect x="388" y="294" width="144" height="106" rx="12" fill="none" stroke="#0C7BF4" stroke-width="3.5"/>
-    <rect x="396" y="302" width="24" height="22" rx="6" fill="#0F172A" opacity="0.65"/>
-    <text x="408" y="318" text-anchor="middle" font-size="14" font-weight="700" fill="#FFFFFF">3</text>
-    <circle cx="512" cy="314" r="12" fill="#0C7BF4"/>
-    <path d="M506 314 l4 4 l8 -8" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-    <rect x="396" y="370" width="48" height="22" rx="11" fill="#0C7BF4"/>
-    <text x="420" y="386" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">当前</text>
+    <rect x="442" y="274" width="164" height="114" rx="12" fill="none" stroke="#0C7BF4" stroke-width="3.5"/>
+    <circle cx="584" cy="296" r="13" fill="#0C7BF4"/>
+    <path d="M578 296 l4.2 4.2 l8.3 -8.4" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
 
-    <!-- Card 4 (Unselected) -->
-    <g clip-path="url(#thumbClip4)">
-      <rect x="74" y="414" width="144" height="106" fill="url(#artSky4)"/>
-      <circle cx="156" cy="446" r="14" fill="#FFF7ED"/>
-      <path d="M74 488 Q122 464 166 486 T218 480 L218 520 L74 520 Z" fill="#C26D53"/>
+    <!-- Card 4: Unselected -->
+    <g clip-path="url(#t4)">
+      <rect x="78" y="406" width="164" height="114" fill="url(#art4)"/>
+      <polygon points="78,496 142,444 210,496" fill="#3B6E52"/>
+      <rect x="78" y="492" width="164" height="28" fill="#2D5740"/>
     </g>
-    <rect x="74" y="414" width="144" height="106" rx="12" fill="none" stroke="#CBD5E1" stroke-width="1.5"/>
-    <rect x="82" y="422" width="24" height="22" rx="6" fill="#0F172A" opacity="0.58"/>
-    <text x="94" y="438" text-anchor="middle" font-size="14" font-weight="700" fill="#FFFFFF">4</text>
+    <rect x="78" y="406" width="164" height="114" rx="12" fill="none" stroke="#CBD5E1" stroke-width="1.5"/>
 
-    <!-- Card 5 (Selected) -->
-    <g clip-path="url(#thumbClip5)">
-      <rect x="231" y="414" width="144" height="106" fill="url(#artSky5)"/>
-      <circle cx="318" cy="442" r="12" fill="#FEF9C3"/>
-      <polygon points="231,498 286,450 338,498" fill="#3730A3" opacity="0.72"/>
-      <rect x="231" y="494" width="144" height="26" fill="#312E81" opacity="0.72"/>
+    <!-- Card 5: Selected -->
+    <g clip-path="url(#t5)">
+      <rect x="260" y="406" width="164" height="114" fill="url(#art5)"/>
+      <circle cx="358" cy="436" r="13" fill="#FEF9C3"/>
+      <polygon points="260,496 322,444 384,496" fill="#3730A3" opacity="0.72"/>
+      <rect x="260" y="492" width="164" height="28" fill="#312E81" opacity="0.75"/>
     </g>
-    <rect x="231" y="414" width="144" height="106" rx="12" fill="none" stroke="#0C7BF4" stroke-width="3.5"/>
-    <rect x="239" y="422" width="24" height="22" rx="6" fill="#0F172A" opacity="0.65"/>
-    <text x="251" y="438" text-anchor="middle" font-size="14" font-weight="700" fill="#FFFFFF">5</text>
-    <circle cx="355" cy="434" r="12" fill="#0C7BF4"/>
-    <path d="M349 434 l4 4 l8 -8" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="260" y="406" width="164" height="114" rx="12" fill="none" stroke="#0C7BF4" stroke-width="3.5"/>
+    <circle cx="402" cy="428" r="13" fill="#0C7BF4"/>
+    <path d="M396 428 l4.2 4.2 l8.3 -8.4" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
 
-    <!-- Card 6 (Unselected) -->
-    <g clip-path="url(#thumbClip6)">
-      <rect x="388" y="414" width="144" height="106" fill="url(#artSky6)"/>
-      <polygon points="388,500 444,452 504,500" fill="#3B6E52"/>
-      <rect x="388" y="494" width="144" height="26" fill="#2D5740"/>
+    <!-- Card 6: Unselected -->
+    <g clip-path="url(#t6)">
+      <rect x="442" y="406" width="164" height="114" fill="url(#art6)"/>
+      <circle cx="494" cy="442" r="16" fill="#FEF3C7"/>
+      <path d="M442 490 Q502 458 554 486 T606 476 L606 520 L442 520 Z" fill="#B7791F" opacity="0.75"/>
     </g>
-    <rect x="388" y="414" width="144" height="106" rx="12" fill="none" stroke="#CBD5E1" stroke-width="1.5"/>
-    <rect x="396" y="422" width="24" height="22" rx="6" fill="#0F172A" opacity="0.58"/>
-    <text x="408" y="438" text-anchor="middle" font-size="14" font-weight="700" fill="#FFFFFF">6</text>
+    <rect x="442" y="406" width="164" height="114" rx="12" fill="none" stroke="#CBD5E1" stroke-width="1.5"/>
 
-    <!-- Bottom Action Bar in Left Card -->
-    <rect x="74" y="544" width="268" height="60" rx="14" fill="url(#brandBtn)"/>
-    <text x="208" y="582" text-anchor="middle" font-size="22" font-weight="700" fill="#FFFFFF">保存已选（3 张）</text>
-    <rect x="356" y="544" width="176" height="60" rx="14" fill="#F1F6FD" stroke="#D5E3F3" stroke-width="1.2"/>
-    <text x="444" y="571" text-anchor="middle" font-size="16" font-weight="700" fill="#1E3A5F">JPG / PNG</text>
-    <text x="444" y="593" text-anchor="middle" font-size="15" font-weight="600" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Alt+Shift+M</text>
+    <!-- Bottom Action Bar -->
+    <rect x="78" y="544" width="348" height="58" rx="14" fill="url(#btn1)"/>
+    <text x="252" y="581" text-anchor="middle" font-size="21" font-weight="700" fill="#FFFFFF">保存选中的 3 张图</text>
+    <rect x="442" y="544" width="164" height="58" rx="14" fill="#F1F6FD" stroke="#D5E3F3" stroke-width="1.2"/>
+    <text x="524" y="580" text-anchor="middle" font-size="18" font-weight="700" fill="#1E3A5F">自动跳过重复</text>
 
-    <!-- Flow Arrow Center -->
-    <g>
-      <line x1="566" y1="389" x2="604" y2="389" stroke="#0C7BF4" stroke-width="4" stroke-linecap="round"/>
-      <polygon points="601,379 617,389 601,399" fill="#0C7BF4"/>
+    <!-- Center Flow Arrow -->
+    <line x1="646" y1="390" x2="684" y2="390" stroke="#0C7BF4" stroke-width="4" stroke-linecap="round"/>
+    <polygon points="680,380 697,390 680,400" fill="#0C7BF4"/>
+
+    <!-- Right Top Card: Clean Saved Files -->
+    <g filter="url(#shadow1)">
+      <rect x="708" y="150" width="440" height="278" rx="22" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1.5"/>
     </g>
+    <rect x="736" y="176" width="42" height="42" rx="12" fill="#E8F2FF"/>
+    <path d="M747 189 h9 l4 4 h11 a3 3 0 0 1 3 3 v12 a3 3 0 0 1 -3 3 h-24 a3 3 0 0 1 -3 -3 v-16 a3 3 0 0 1 3 -3 z" fill="#0C7BF4"/>
+    <text x="792" y="196" font-size="21" font-weight="700" fill="#0F172A">按帖子标题命名收好</text>
+    <text x="792" y="218" font-size="14.5" font-weight="500" fill="#64748B">省去手动改名，不再是一堆乱码文件</text>
 
-    <!-- Right Top Card: Video Download & Title Naming -->
-    <g filter="url(#cardShadow)">
-      <rect x="624" y="148" width="528" height="232" rx="22" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1.5"/>
-    </g>
-    <text x="652" y="188" font-size="23" font-weight="700" fill="#0F172A">标题命名与原视频保存</text>
-    <rect x="954" y="164" width="172" height="32" rx="16" fill="#EFF6FF"/>
-    <text x="1040" y="186" text-anchor="middle" font-size="15.5" font-weight="700" fill="#0C7BF4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">{title}_{index}</text>
+    <g transform="translate(736, 238)">
+      <rect x="0" y="0" width="384" height="48" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+      <circle cx="24" cy="24" r="10" fill="#10B981"/>
+      <path d="M19 24 l3.5 3.5 l6.5 -6.5" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="48" y="30" font-size="17.5" font-weight="600" fill="#0F172A">春日配色参考_01</text>
+      <text x="366" y="30" text-anchor="end" font-size="15" font-weight="700" fill="#059669">已存好</text>
 
-    <!-- Video Preview Mini Tile -->
-    <rect x="652" y="210" width="158" height="142" rx="16" fill="#1E293B"/>
-    <rect x="664" y="222" width="134" height="84" rx="10" fill="#334155"/>
-    <circle cx="731" cy="264" r="22" fill="#0C7BF4"/>
-    <polygon points="725,253 744,264 725,275" fill="#FFFFFF"/>
-    <rect x="664" y="316" width="54" height="24" rx="6" fill="#0C7BF4" opacity="0.28"/>
-    <text x="691" y="333" text-anchor="middle" font-size="14" font-weight="700" fill="#93C5FD" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">MP4</text>
-    <text x="764" y="334" text-anchor="middle" font-size="16" font-weight="600" fill="#E2E8F0">原视频</text>
+      <rect x="0" y="58" width="384" height="48" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+      <circle cx="24" cy="82" r="10" fill="#10B981"/>
+      <path d="M19 82 l3.5 3.5 l6.5 -6.5" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="48" y="88" font-size="17.5" font-weight="600" fill="#0F172A">春日配色参考_03</text>
+      <text x="366" y="88" text-anchor="end" font-size="15" font-weight="700" fill="#059669">已存好</text>
 
-    <!-- Naming Output List -->
-    <g transform="translate(830, 210)">
-      <rect x="0" y="0" width="296" height="40" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
-      <text x="16" y="26" font-size="17" font-weight="600" fill="#0F172A" font-family="ui-monospace, SFMono-Regular, Menlo, 'PingFang SC', 'Microsoft YaHei', monospace">山海之间_001.png</text>
-
-      <rect x="0" y="48" width="296" height="40" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
-      <text x="16" y="74" font-size="17" font-weight="600" fill="#0F172A" font-family="ui-monospace, SFMono-Regular, Menlo, 'PingFang SC', 'Microsoft YaHei', monospace">海报_0002.png</text>
-      <rect x="206" y="56" width="78" height="24" rx="12" fill="#E6F2FF"/>
-      <text x="245" y="73" text-anchor="middle" font-size="13" font-weight="700" fill="#0A66D6">流水号</text>
-
-      <!-- Duplicate strategy pills -->
-      <rect x="0" y="102" width="96" height="36" rx="10" fill="#EFF6FF"/>
-      <text x="48" y="126" text-anchor="middle" font-size="15" font-weight="700" fill="#1D4ED8">自动重命名</text>
-      <rect x="104" y="102" width="96" height="36" rx="10" fill="#F1F5F9"/>
-      <text x="152" y="126" text-anchor="middle" font-size="15" font-weight="600" fill="#475569">跳过已存在</text>
-      <rect x="208" y="102" width="88" height="36" rx="10" fill="#F1F5F9"/>
-      <text x="252" y="126" text-anchor="middle" font-size="15" font-weight="600" fill="#475569">每次询问</text>
+      <rect x="0" y="116" width="384" height="48" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+      <circle cx="24" cy="140" r="10" fill="#10B981"/>
+      <path d="M19 140 l3.5 3.5 l6.5 -6.5" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="48" y="146" font-size="17.5" font-weight="600" fill="#0F172A">春日配色参考_05</text>
+      <text x="366" y="146" text-anchor="end" font-size="15" font-weight="700" fill="#059669">已存好</text>
     </g>
 
-    <!-- Right Bottom Card: Local Folder & Queue -->
-    <g filter="url(#cardShadow)">
-      <rect x="624" y="402" width="528" height="228" rx="22" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1.5"/>
+    <!-- Right Bottom Card: Video Saving -->
+    <g filter="url(#shadow1)">
+      <rect x="708" y="450" width="440" height="180" rx="22" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1.5"/>
     </g>
-    <text x="652" y="442" font-size="23" font-weight="700" fill="#0F172A">本地目录与后台下载队列</text>
-    <rect x="938" y="418" width="188" height="32" rx="16" fill="#ECFDF5"/>
-    <text x="1032" y="440" text-anchor="middle" font-size="16" font-weight="700" fill="#047857">选定目录 · 后台保存</text>
+    <rect x="736" y="478" width="144" height="124" rx="16" fill="#1E293B"/>
+    <rect x="748" y="490" width="120" height="74" rx="10" fill="#334155"/>
+    <circle cx="808" cy="527" r="20" fill="#0C7BF4"/>
+    <polygon points="802,517 820,527 802,537" fill="#FFFFFF"/>
+    <text x="808" y="588" text-anchor="middle" font-size="14.5" font-weight="600" fill="#E2E8F0">原视频参考</text>
 
-    <!-- Queue rows -->
-    <g transform="translate(652, 464)">
-      <rect x="0" y="0" width="474" height="44" rx="11" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
-      <circle cx="24" cy="22" r="10" fill="#10B981"/>
-      <path d="M19 22 l3.5 3.5 l6.5 -6.5" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-      <text x="48" y="28" font-size="18" font-weight="600" fill="#0F172A">山海之间_001.png · 山海之间_003.png</text>
-      <text x="454" y="28" text-anchor="end" font-size="16" font-weight="700" fill="#059669">已保存</text>
-
-      <rect x="0" y="54" width="474" height="44" rx="11" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
-      <circle cx="24" cy="76" r="10" fill="#10B981"/>
-      <path d="M19 76 l3.5 3.5 l6.5 -6.5" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-      <text x="48" y="82" font-size="18" font-weight="600" fill="#0F172A">示例短片.mp4</text>
-      <text x="454" y="82" text-anchor="end" font-size="16" font-weight="700" fill="#059669">Chrome 下载完成</text>
-
-      <rect x="0" y="108" width="474" height="40" rx="11" fill="#EFF6FF"/>
-      <text x="237" y="134" text-anchor="middle" font-size="16" font-weight="600" fill="#1E3A5F">单张改名 · 多选平铺 · 整组可建作品子目录</text>
-    </g>
+    <text x="902" y="514" font-size="22" font-weight="700" fill="#0F172A">视频也能顺手留下</text>
+    <text x="902" y="546" font-size="16" font-weight="500" fill="#475569">看到喜欢的短片直接保存</text>
+    <rect x="898" y="564" width="228" height="36" rx="18" fill="#EFF6FF"/>
+    <text x="1012" y="588" text-anchor="middle" font-size="15" font-weight="700" fill="#0A66D6">不用录屏 · 不用四处找工具</text>
   </g>
 </svg>

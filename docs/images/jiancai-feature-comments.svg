@@ -1,151 +1,127 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675" role="img" aria-labelledby="title desc">
-  <title id="title">简采评论区提取、默认 JSON/CSV 输出与按需 Markdown 导出</title>
-  <desc id="desc">提取作品可见评论与可选回复，支持验证后续抓与离线筛选；默认仅输出 JSON、CSV 与元数据文件，Markdown 与飞书同步均需显式触发。</desc>
+  <title id="title">评论区里的干货也能带走</title>
+  <desc id="desc">只读收集帖子下的可见评论与回复，按关键词和热度筛选重点观点，整理成表格或按需导出为 Markdown 笔记。</desc>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#F5F9FF"/>
-      <stop offset="100%" stop-color="#E7F0FD"/>
+    <linearGradient id="bg3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F6FAFF"/>
+      <stop offset="100%" stop-color="#E7F0FE"/>
     </linearGradient>
-    <filter id="cardShadow" x="-8%" y="-8%" width="116%" height="120%">
+    <filter id="shadow3" x="-8%" y="-8%" width="116%" height="120%">
       <feDropShadow dx="0" dy="8" stdDeviation="14" flood-color="#1E3A5F" flood-opacity="0.08"/>
     </filter>
-    <clipPath id="outerClip">
+    <clipPath id="outer3">
       <rect x="0" y="0" width="1200" height="675" rx="28"/>
     </clipPath>
   </defs>
 
-  <g clip-path="url(#outerClip)" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif">
-    <!-- Background -->
-    <rect x="0" y="0" width="1200" height="675" fill="url(#bg)"/>
-    <circle cx="1090" cy="85" r="220" fill="#0C7BF4" opacity="0.06"/>
-    <circle cx="120" cy="630" r="190" fill="#0EA5E9" opacity="0.05"/>
+  <g clip-path="url(#outer3)" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, sans-serif">
+    <rect x="0" y="0" width="1200" height="675" fill="url(#bg3)"/>
+    <circle cx="1095" cy="85" r="230" fill="#0C7BF4" opacity="0.06"/>
+    <circle cx="110" cy="635" r="200" fill="#0EA5E9" opacity="0.05"/>
 
     <!-- Header -->
-    <g transform="translate(48, 34)">
-      <rect x="0" y="6" width="52" height="52" rx="14" fill="#FFFFFF" stroke="#D7E4F5" stroke-width="1.5"/>
-      <g transform="translate(7, 13) scale(0.48)" fill="#0C7BF4">
+    <g transform="translate(52, 34)">
+      <rect x="0" y="8" width="52" height="52" rx="14" fill="#FFFFFF" stroke="#D7E4F5" stroke-width="1.5"/>
+      <g transform="translate(7, 15) scale(0.48)" fill="#0C7BF4">
         <rect x="13" y="13" width="38" height="38" rx="10" opacity="0.28"/>
         <rect x="24" y="24" width="38" height="38" rx="10" opacity="0.52"/>
         <rect x="35" y="35" width="32" height="32" rx="10"/>
       </g>
 
-      <rect x="68" y="6" width="146" height="30" rx="15" fill="#DCEBFF"/>
-      <text x="141" y="27" text-anchor="middle" font-size="16" font-weight="700" fill="#0A66D6">03 · 评论归档</text>
+      <rect x="70" y="6" width="132" height="30" rx="15" fill="#DCEBFF"/>
+      <text x="136" y="27" text-anchor="middle" font-size="16" font-weight="700" fill="#0A66D6">03 · 评论干货</text>
 
-      <text x="68" y="80" font-size="36" font-weight="700" fill="#0F172A">评论区提取 · 按需导出 Markdown</text>
+      <text x="70" y="82" font-size="36" font-weight="700" fill="#0F172A">评论区里的干货也能带走</text>
 
-      <rect x="876" y="22" width="228" height="44" rx="22" fill="#FFFFFF" stroke="#CFE0F5" stroke-width="1.5"/>
-      <circle cx="904" cy="44" r="6" fill="#0C7BF4"/>
-      <text x="998" y="51" text-anchor="middle" font-size="19" font-weight="600" fill="#1E3A5F">默认 JSON / CSV</text>
+      <rect x="832" y="24" width="264" height="44" rx="22" fill="#FFFFFF" stroke="#CFE0F5" stroke-width="1.5"/>
+      <circle cx="858" cy="46" r="6" fill="#059669"/>
+      <text x="974" y="53" text-anchor="middle" font-size="18" font-weight="600" fill="#1E3A5F">只读整理 · 留住好观点</text>
     </g>
 
-    <!-- Stage 1: Extract & Filter -->
-    <g filter="url(#cardShadow)">
-      <rect x="48" y="152" width="332" height="476" rx="22" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1.5"/>
-    </g>
-    <rect x="74" y="176" width="110" height="30" rx="15" fill="#EFF6FF"/>
-    <text x="129" y="197" text-anchor="middle" font-size="15" font-weight="700" fill="#0A66D6">步骤 1 · 提取</text>
-    <text x="74" y="242" font-size="24" font-weight="700" fill="#0F172A">提取可见评论与回复</text>
-
-    <!-- Abstract Placeholder Comment Threads -->
-    <g transform="translate(74, 264)">
-      <rect x="0" y="0" width="280" height="66" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
-      <circle cx="28" cy="33" r="14" fill="#BFDBFE"/>
-      <text x="54" y="28" font-size="17" font-weight="700" fill="#1E293B">示例用户 A · 主评</text>
-      <text x="54" y="51" font-size="15" font-weight="500" fill="#64748B">含 2 条展开回复 · 点赞 128</text>
-
-      <rect x="18" y="76" width="262" height="58" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
-      <circle cx="42" cy="105" r="11" fill="#C7D2FE"/>
-      <text x="64" y="101" font-size="16" font-weight="700" fill="#334155">示例回复 B</text>
-      <text x="64" y="122" font-size="15" font-weight="500" fill="#64748B">保留父子关系与时间字段</text>
-
-      <rect x="0" y="144" width="280" height="62" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
-      <circle cx="28" cy="175" r="14" fill="#A7F3D0"/>
-      <text x="54" y="171" font-size="17" font-weight="700" fill="#1E293B">示例用户 C</text>
-      <text x="54" y="193" font-size="15" font-weight="500" fill="#64748B">包含 #示例话题 与文本内容</text>
+    <!-- Left Card: Abstract Comment Section -->
+    <g filter="url(#shadow3)">
+      <rect x="52" y="150" width="504" height="480" rx="22" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1.5"/>
     </g>
 
-    <!-- Capability Chips -->
-    <g transform="translate(74, 502)">
-      <rect x="0" y="0" width="280" height="44" rx="11" fill="#EFF6FF"/>
-      <text x="140" y="28" text-anchor="middle" font-size="17" font-weight="700" fill="#1D4ED8">人机验证后可合并续抓</text>
+    <rect x="78" y="176" width="122" height="30" rx="15" fill="#EFF6FF"/>
+    <text x="139" y="197" text-anchor="middle" font-size="15.5" font-weight="700" fill="#0A66D6">原帖评论区</text>
+    <text x="530" y="197" text-anchor="end" font-size="15" font-weight="600" fill="#64748B">仅读取可见评论与回复</text>
 
-      <rect x="0" y="56" width="280" height="44" rx="11" fill="#F1F5F9"/>
-      <text x="140" y="84" text-anchor="middle" font-size="17" font-weight="600" fill="#334155">离线按关键词 / 点赞筛选</text>
+    <!-- Comment Thread 1 (Highlighted) -->
+    <g transform="translate(78, 224)">
+      <rect x="0" y="0" width="452" height="106" rx="16" fill="#F8FBFF" stroke="#BFDBFE" stroke-width="1.6"/>
+      <circle cx="30" cy="34" r="16" fill="#93C5FD"/>
+      <text x="58" y="32" font-size="18" font-weight="700" fill="#0F172A">热评观点 · 实用经验分享</text>
+      <rect x="364" y="15" width="72" height="26" rx="13" fill="#DBEAFE"/>
+      <text x="400" y="33" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1D4ED8">高赞</text>
+      <rect x="58" y="48" width="338" height="10" rx="5" fill="#CBD5E1"/>
+      <rect x="58" y="68" width="268" height="10" rx="5" fill="#E2E8F0"/>
+      <text x="58" y="96" font-size="13.5" font-weight="600" fill="#0A66D6">含多条展开回复 · 保留完整上下文</text>
+
+      <!-- Nested Reply -->
+      <rect x="34" y="116" width="418" height="72" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+      <circle cx="62" cy="152" r="13" fill="#C7D2FE"/>
+      <text x="86" y="146" font-size="16.5" font-weight="700" fill="#1E293B">补充回复 · 细节提醒与后续反馈</text>
+      <rect x="86" y="158" width="290" height="9" rx="4.5" fill="#CBD5E1"/>
+
+      <!-- Comment Thread 2 -->
+      <rect x="0" y="200" width="452" height="86" rx="16" fill="#F6FEF9" stroke="#BBF7D0" stroke-width="1.4"/>
+      <circle cx="30" cy="234" r="16" fill="#86EFAC"/>
+      <text x="58" y="232" font-size="18" font-weight="700" fill="#0F172A">延伸讨论 · 常见疑问解答</text>
+      <rect x="344" y="216" width="92" height="26" rx="13" fill="#DCFCE7"/>
+      <text x="390" y="234" text-anchor="middle" font-size="13.5" font-weight="700" fill="#15803D">#避坑建议</text>
+      <rect x="58" y="250" width="310" height="10" rx="5" fill="#CBD5E1"/>
+
+      <!-- Comment Thread 3 (Muted casual comment) -->
+      <rect x="0" y="298" width="452" height="76" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" opacity="0.72"/>
+      <circle cx="30" cy="336" r="14" fill="#E2E8F0"/>
+      <rect x="58" y="322" width="160" height="10" rx="5" fill="#CBD5E1"/>
+      <rect x="58" y="342" width="240" height="9" rx="4.5" fill="#E2E8F0"/>
+      <text x="434" y="341" text-anchor="end" font-size="14" font-weight="600" fill="#94A3B8">可按条件筛掉</text>
     </g>
 
-    <!-- Arrow 1 -> 2 -->
-    <line x1="386" y1="390" x2="412" y2="390" stroke="#0C7BF4" stroke-width="4" stroke-linecap="round"/>
-    <polygon points="408,380 424,390 408,400" fill="#0C7BF4"/>
+    <!-- Center Flow Arrow -->
+    <line x1="568" y1="390" x2="606" y2="390" stroke="#0C7BF4" stroke-width="4" stroke-linecap="round"/>
+    <polygon points="602,380 619,390 602,400" fill="#0C7BF4"/>
 
-    <!-- Stage 2: Default Output (JSON / CSV / Metadata) -->
-    <g filter="url(#cardShadow)">
-      <rect x="430" y="152" width="346" height="476" rx="22" fill="#FFFFFF" stroke="#0C7BF4" stroke-width="2.4"/>
-    </g>
-    <rect x="456" y="176" width="144" height="30" rx="15" fill="#0C7BF4"/>
-    <text x="528" y="197" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">步骤 2 · 默认输出</text>
-    <text x="456" y="242" font-size="24" font-weight="700" fill="#0F172A">仅生成结构化文件</text>
-
-    <!-- Default Output File Cards -->
-    <g transform="translate(456, 266)">
-      <rect x="0" y="0" width="294" height="72" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-      <rect x="14" y="16" width="66" height="40" rx="10" fill="#DBEAFE"/>
-      <text x="47" y="42" text-anchor="middle" font-size="17" font-weight="700" fill="#1D4ED8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">JSON</text>
-      <text x="94" y="34" font-size="19" font-weight="700" fill="#0F172A">评论完整数据</text>
-      <text x="94" y="57" font-size="15" font-weight="500" fill="#64748B">主评、回复、点赞与时间</text>
-
-      <rect x="0" y="86" width="294" height="72" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-      <rect x="14" y="102" width="66" height="40" rx="10" fill="#D1FAE5"/>
-      <text x="47" y="128" text-anchor="middle" font-size="17" font-weight="700" fill="#047857" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">CSV</text>
-      <text x="94" y="120" font-size="19" font-weight="700" fill="#0F172A">评论表格文件</text>
-      <text x="94" y="143" font-size="15" font-weight="500" fill="#64748B">便于表格筛选与统计</text>
-
-      <rect x="0" y="172" width="294" height="72" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-      <rect x="14" y="188" width="66" height="40" rx="10" fill="#E2E8F0"/>
-      <text x="47" y="214" text-anchor="middle" font-size="16" font-weight="700" fill="#334155" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">META</text>
-      <text x="94" y="206" font-size="18" font-weight="700" fill="#0F172A" font-family="ui-monospace, SFMono-Regular, Menlo, 'PingFang SC', 'Microsoft YaHei', monospace">*-元数据.json</text>
-      <text x="94" y="229" font-size="15" font-weight="500" fill="#64748B">作品来源与采集记录摘要</text>
+    <!-- Right Card: Organized Comment Takeaways -->
+    <g filter="url(#shadow3)">
+      <rect x="630" y="150" width="518" height="480" rx="22" fill="#FFFFFF" stroke="#D5E3F3" stroke-width="1.5"/>
     </g>
 
-    <!-- Explicit Boundary Notice -->
-    <rect x="456" y="534" width="294" height="68" rx="14" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.5"/>
-    <text x="603" y="563" text-anchor="middle" font-size="17" font-weight="700" fill="#92400E">默认不自动生成 Markdown</text>
-    <text x="603" y="587" text-anchor="middle" font-size="15" font-weight="600" fill="#B45309">不写入知识库 · 不下载评论媒体</text>
+    <text x="658" y="196" font-size="23" font-weight="700" fill="#0F172A">把零散讨论变成可用参考</text>
 
-    <!-- Dashed Arrow 2 -> 3 (Explicit Trigger) -->
-    <line x1="782" y1="390" x2="808" y2="390" stroke="#475569" stroke-width="3.5" stroke-dasharray="7 6" stroke-linecap="round"/>
-    <polygon points="804,380 820,390 804,400" fill="#475569"/>
-
-    <!-- Stage 3: Explicit On-Demand Actions -->
-    <g filter="url(#cardShadow)">
-      <rect x="826" y="152" width="326" height="476" rx="22" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.8" stroke-dasharray="8 6"/>
+    <!-- Benefit Row 1 -->
+    <g transform="translate(658, 222)">
+      <rect x="0" y="0" width="462" height="100" rx="16" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+      <rect x="18" y="24" width="52" height="52" rx="14" fill="#E8F2FF"/>
+      <path d="M32 42 h24 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-12 l-6 5 v-5 h-6 a4 4 0 0 1 -4 -4 v-12 a4 4 0 0 1 4 -4 z" fill="#0C7BF4"/>
+      <text x="86" y="46" font-size="20" font-weight="700" fill="#0F172A">主评与回复完整留存</text>
+      <text x="86" y="74" font-size="15.5" font-weight="500" fill="#475569">看清前因后果，不再漏掉藏在回复里的精华</text>
     </g>
-    <rect x="852" y="176" width="166" height="30" rx="15" fill="#F1F5F9"/>
-    <text x="935" y="197" text-anchor="middle" font-size="15" font-weight="700" fill="#334155">步骤 3 · 仅显式触发</text>
-    <text x="852" y="242" font-size="24" font-weight="700" fill="#0F172A">按需导出与扩展处理</text>
 
-    <!-- Explicit Sub-cards -->
-    <g transform="translate(852, 266)">
-      <!-- Explicit Markdown -->
-      <rect x="0" y="0" width="274" height="120" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-      <rect x="14" y="14" width="154" height="28" rx="8" fill="#E0E7FF"/>
-      <text x="91" y="33" text-anchor="middle" font-size="14" font-weight="700" fill="#3730A3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">export_obsidian</text>
-      <text x="14" y="68" font-size="19" font-weight="700" fill="#0F172A">按需导出单个 .md</text>
-      <text x="14" y="95" font-size="15" font-weight="500" fill="#64748B">仅写授权别名 · 不扫描整库</text>
-
-      <!-- Link inspection -->
-      <rect x="0" y="134" width="274" height="94" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-      <rect x="14" y="146" width="206" height="26" rx="8" fill="#E6F2FF"/>
-      <text x="117" y="164" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0A66D6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">inspect_comment_links</text>
-      <text x="14" y="196" font-size="18" font-weight="700" fill="#0F172A">识别去参链接与话题</text>
-      <text x="14" y="218" font-size="14.5" font-weight="500" fill="#64748B">输出本地报告 · 不下媒体</text>
-
-      <!-- Feishu comments sync -->
-      <rect x="0" y="242" width="274" height="94" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-      <rect x="14" y="254" width="198" height="26" rx="8" fill="#E0F2FE"/>
-      <text x="113" y="272" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0369A1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">sync_comments_feishu</text>
-      <text x="14" y="304" font-size="18" font-weight="700" fill="#0F172A">同步评论到飞书（可选）</text>
-      <text x="14" y="326" font-size="14.5" font-weight="500" fill="#64748B">仅显式调用时写入目标表</text>
+    <!-- Benefit Row 2 -->
+    <g transform="translate(658, 338)">
+      <rect x="0" y="0" width="462" height="100" rx="16" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+      <rect x="18" y="24" width="52" height="52" rx="14" fill="#E6F7FB"/>
+      <polygon points="31,38 57,38 47,51 47,62 41,59 41,51" fill="#0284C7"/>
+      <text x="86" y="46" font-size="20" font-weight="700" fill="#0F172A">离线筛选重点观点</text>
+      <text x="86" y="74" font-size="15.5" font-weight="500" fill="#475569">按关键词或点赞数快速挑出干货，调研效率翻倍</text>
     </g>
+
+    <!-- Benefit Row 3 -->
+    <g transform="translate(658, 454)">
+      <rect x="0" y="0" width="462" height="100" rx="16" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+      <rect x="18" y="24" width="52" height="52" rx="14" fill="#EEF2FF"/>
+      <rect x="32" y="36" width="24" height="28" rx="4" fill="none" stroke="#4F46E5" stroke-width="2.6"/>
+      <line x1="37" y1="45" x2="51" y2="45" stroke="#4F46E5" stroke-width="2.4" stroke-linecap="round"/>
+      <line x1="37" y1="53" x2="48" y2="53" stroke="#4F46E5" stroke-width="2.4" stroke-linecap="round"/>
+      <text x="86" y="46" font-size="20" font-weight="700" fill="#0F172A">表格整理，按需导出 Markdown</text>
+      <text x="86" y="74" font-size="15.5" font-weight="500" fill="#475569">做选题洞察、用户反馈整理，需要时直接出笔记</text>
+    </g>
+
+    <!-- Read-only Reassurance Strip -->
+    <rect x="658" y="570" width="462" height="42" rx="12" fill="#ECFDF5"/>
+    <text x="889" y="597" text-anchor="middle" font-size="15.5" font-weight="700" fill="#047857">仅做只读收集与整理 · 不会自动评论、回复或点赞</text>
   </g>
 </svg>
