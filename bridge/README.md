@@ -179,9 +179,9 @@ jiancai download --output single --source-ref sample-dy --expected-id 1234567890
 - “把这个评论 JSON 导出到 Obsidian 输出目录。”
 - “把我给出的这些作品链接做成可续跑清单。”
 
-`create_archive_manifest` 只处理明确传入的 URL 列表，不会打开主页、合集或执行历史 323 条下载任务。主页、合集和小红书混合归档先由 Agent 明确给出 URL 列表，再交给现有视频归档任务执行。
+`create_archive_manifest` 只处理明确传入的 URL 列表，不会打开主页、合集或执行未经明确提交的批量任务。主页、合集和小红书混合归档先由 Agent 明确给出 URL 列表，再交给现有视频归档任务执行。
 
-在支持 stdio MCP 的客户端（如 Claude Desktop、Codex 等）中添加如下临时配置（将路径替换为本机实际路径）：
+在支持 stdio MCP 的客户端（如 Claude Desktop、MCP 客户端 等）中添加如下临时配置（将路径替换为本机实际路径）：
 
 ```json
 {
