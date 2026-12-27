@@ -218,7 +218,7 @@ async function attachMockChrome(
     return ws;
 }
 
-describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults & 323-row benchmark', () => {
+describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults & large-batch benchmark', () => {
     let tmpRoot: string;
     let realMp4A: Buffer;
     let realMp4B: Buffer;
@@ -980,17 +980,17 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
         }
     });
 
-    it('processes 323 synthetic rows automatically without row-by-row intervention and keeps summary <= 2048 bytes', async () => {
-        const caseDir = path.join(tmpRoot, 'case-323');
+    it('processes a large synthetic batch automatically without row-by-row intervention and keeps summary <= 2048 bytes', async () => {
+        const caseDir = path.join(tmpRoot, 'case-large-batch');
         const home = path.join(caseDir, 'home');
         const inputs = path.join(caseDir, 'inputs');
-        const outDir = path.join(caseDir, 'batch323');
+        const outDir = path.join(caseDir, 'batch-large');
         await fsp.mkdir(home, { recursive: true });
         await fsp.mkdir(inputs, { recursive: true });
         await fsp.mkdir(outDir, { recursive: true });
 
-        const excelPath = path.join(inputs, 'synthetic_323.xlsx');
-        await fsp.writeFile(excelPath, 'synthetic-323-fixture');
+        const excelPath = path.join(inputs, 'synthetic-large-batch.xlsx');
+        await fsp.writeFile(excelPath, 'synthetic-large-batch-fixture');
         await fsp.writeFile(path.join(home, 'config.json'), JSON.stringify({
             inputs: [inputs],
             outputs: { default: outDir },
@@ -1018,14 +1018,14 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
             });
         }
 
-        // Construct 323 synthetic rows:
+        // Construct a large synthetic batch:
         // - 5 historical reuse (rows 1..5)
         // - 20 in-batch duplicates referencing earlier works (rows 6..25)
         // - 10 browser-refreshed works (rows 26..35)
         // - 4 permanent parse/source failures (2 id_conflict, 2 need_source) (rows 36..39)
-        // - 284 direct-download unique works split across xhs & dy (rows 40..323)
+        // - 281 direct-download unique works split across xhs & dy (rows 40..320)
         const rows: Row[] = [];
-        for (let i = 1; i <= 323; i++) {
+        for (let i = 1; i <= 320; i++) {
             const isDy = i % 2 === 0;
             const platform: Platform = isDy ? 'dy' : 'xhs';
             const sheet = isDy ? '抖音视频' : '小红书视频';
@@ -1085,7 +1085,7 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
                 });
             }
         }
-        assert.equal(rows.length, 323);
+        assert.equal(rows.length, 320);
 
         const rowsByFile = new Map<string, Row[]>([[await fsp.realpath(excelPath), rows]]);
         const archive = createTestArchive({ rowsByFile, historyEntries: histEntries });
@@ -1119,10 +1119,10 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
             }));
         });
 
-        const submit = await call('archive_excel', { input: 'synthetic_323.xlsx' }, { home });
-        assert.equal(submit.totalRows, 323);
+        const submit = await call('archive_excel', { input: 'synthetic-large-batch.xlsx' }, { home });
+        assert.equal(submit.totalRows, 320);
 
-        // Agent waits via get_task(sinceRevision, waitMs) with zero row-by-row intervention!
+        // The client waits via get_task(sinceRevision, waitMs) with zero row-by-row intervention!
         let getTaskCalls = 0;
         let maxSummaryBytes = 0;
         let summary = await call('get_task', { taskId: submit.taskId }, { home });
@@ -1142,17 +1142,17 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
         }
 
         // Verify final counts & exact accounting invariant
-        assert.equal(summary.state, 'partial'); // 319 succeeded + 4 intentional failures
+        assert.equal(summary.state, 'partial'); // 316 succeeded + 4 intentional failures
         const c = summary.counts;
-        assert.equal(c.totalRows, 323);
-        assert.equal(c.downloaded + c.reused + c.skipped + c.unfinished, 323);
-        assert.equal(c.downloaded, 294); // 284 direct + 10 refreshed
+        assert.equal(c.totalRows, 320);
+        assert.equal(c.downloaded + c.reused + c.skipped + c.unfinished, 320);
+        assert.equal(c.downloaded, 291); // 281 direct + 10 refreshed
         assert.equal(c.refreshedSucceeded, 10);
         assert.equal(c.reused, 25); // 5 historical + 20 in-batch duplicates
         assert.equal(c.failed, 4); // 2 id_conflict + 2 need_source
         assert.equal(c.unfinished, 4);
-        assert.equal(c.uniqueWorks, 303); // 323 - 20 duplicates
-        assert.equal(c.newFiles, 294);
+        assert.equal(c.uniqueWorks, 300); // 320 - 20 duplicates
+        assert.equal(c.newFiles, 291);
         assert.ok(maxSummaryBytes <= 2048, `max summary bytes ${maxSummaryBytes} <= 2048`);
         assert.ok(getTaskCalls <= 20, `expected compact agent polling, got ${getTaskCalls} calls`);
 
@@ -1168,7 +1168,7 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
         assert.equal(page2.failures.length, 2);
         assert.equal(page2.hasMore, false);
 
-        // Verify ZERO secrets/tokens in SQLite after 323-row run
+        // Verify ZERO secrets/tokens in SQLite after the large-batch run
         ws.close();
         await d.stop();
         const rawDb = new DatabaseSync(path.join(home, 'bridge.db'), { readOnly: true });
@@ -1181,7 +1181,7 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
         assert.equal(allText.includes('xsec_token'), false);
 
         // Record observed metrics for test output
-        console.log(`[323-row benchmark] get_task calls=${getTaskCalls}, max_summary_bytes=${maxSummaryBytes}`);
+        console.log(`[large-batch benchmark] get_task calls=${getTaskCalls}, max_summary_bytes=${maxSummaryBytes}`);
     });
 
     it('regressions: strict 206 strong ETag, body timeout, dryRun no-mkdir, user .part preservation, revoked output alias, forged manifest re-verify, no sheet:row reuse, single-task isolation, parseSource error, 429 cooldown, mid-task reconnect & report failure recovery', async () => {

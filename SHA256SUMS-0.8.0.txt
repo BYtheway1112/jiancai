@@ -1,3 +1,0 @@
-0361ede711480a0ea99e7e72797cf81c779f113090a20fc1b615ca5f9139ebf4  jiancai-chrome-0.8.0.zip
-b7bc623cca3dce9a383392d3477c2798ab222a71ea3ee77aa64b2afe1338eaf7  jiancai-bridge-0.8.0.zip
-7932d10d547727e8d725e5dbbdd0f0bd0e78015f82ece801660796cbe4a071eb  jiancai-source-0.8.0.zip
