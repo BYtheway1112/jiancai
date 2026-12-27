@@ -223,7 +223,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
         private id: string;
         private timeout = setTimeout(() => this.fail('blocked_download'), resolveTimeoutMs);
 
-        // Comment extraction is read-only. Ego Lite may promote an agent-created
+        // Comment extraction is read-only. The browser may promote an automated
         // background tab to the active tab while it hydrates the page, so keep
         // the exact-page binding but allow that activation for comment jobs.
         private allowActiveTab() {
@@ -353,7 +353,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
 
         async open() {
             // Reuse an already-open exact work page for read-only comment jobs.
-            // Ego Lite keeps the user's authenticated page stable, while a
+            // The browser keeps the user's authenticated page stable, while a
             // newly-created tab may race content-script and scripting injection.
             let tab: BridgeTab | undefined;
             if (this.request.type === 'comments' && env.tabs.query) {
