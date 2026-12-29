@@ -1,7 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
-import {Download,Check} from 'lucide-react';
-import {ServiceLogo} from './ServiceLogo';
+import {Check} from 'lucide-react';
 import {ImagePanel} from './ImagePanel';
 import {type Post,postType,assertSamePost} from './model';
 import {requestDirectory} from './folder-picker';
@@ -55,7 +54,6 @@ export function useImageActions(input:Inputs){
  const [duplicate,setDuplicate]=useState<number[]>();
  const [notice,setNotice]=useState<{text:string;warn?:boolean;running?:boolean}>();
  const [job,setJob]=useState<string>();
- const [hover,setHover]=useState<{top:number;left:number}>();
  const live=useRef(true);
  function ensurePost(){
   if(!live.current)throw new Error('已切换作品');
@@ -199,35 +197,6 @@ export function useImageActions(input:Inputs){
   document.addEventListener('keydown',handler,true);
   return ()=>document.removeEventListener('keydown',handler,true);
  });
- useEffect(()=>{
-  if(c.kind!=='post'||!info.prefs.hover){setHover(undefined);return;}
-  const host=panelContainer.getRootNode() as ShadowRoot;
-  let frame=0;
-  const leave=()=>{cancelAnimationFrame(frame);setHover(undefined)};
-  const move=(e:PointerEvent)=>{
-   if(e.target===host.host){cancelAnimationFrame(frame);return;}
-   cancelAnimationFrame(frame);
-   frame=requestAnimationFrame(()=>{
-    const root=document.querySelector('compact-collector')?.parentElement;
-    if(!root)return leave();
-    const bounds=root.getBoundingClientRect();
-    if(e.clientX<bounds.left||e.clientX>bounds.right||e.clientY<bounds.top||e.clientY>bounds.bottom)return leave();
-    const image=Array.from(root.querySelectorAll('img')).find(i=>{
-     const r=i.getBoundingClientRect();
-     return r.width>140&&r.height>140&&e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom;
-    });
-    if(!image||(c.platform==='xhs'&&(root.querySelector('video:not([hidden])')?.clientWidth||0)>140))return leave();
-    const r=image.getBoundingClientRect();
-    const left=Math.max(6,Math.min(innerWidth,r.right,bounds.right)-82);
-    const top=Math.max(0,r.top,bounds.top)+(left<bounds.left+310?58:16);
-    setHover(old=>old&&old.left===left&&old.top===top?old:{left,top});
-   });
-  };
-  document.addEventListener('pointermove',move,{passive:true});
-  document.addEventListener('pointerleave',leave);
-  window.addEventListener('scroll',leave,true);
-  return ()=>{cancelAnimationFrame(frame);document.removeEventListener('pointermove',move);document.removeEventListener('pointerleave',leave);window.removeEventListener('scroll',leave,true)};
- },[info.prefs.hover]);
  const eagle=choice?.mode==='eagle';
  const brandedFile=choice?.mode==='save'&&choice.post.media.find(m=>m.branded);
  const folderName=info.folder.name||'Chrome 下载目录';
@@ -248,10 +217,6 @@ export function useImageActions(input:Inputs){
  </>;
  const saved=features.download&&history.download.length>0||features.eagle&&history.eagle.length>0||features.feishu&&history.feishu;
  const extras=<>
-  {hover&&info.prefs.hover&&!visible&&createPortal(<div className="jc-hover" style={hover}>
-   {features.download&&<button title="保存当前图片" disabled={busy} onClick={()=>invoke('save','quick')}><Download size={17}/></button>}
-   {features.eagle&&<button title="收藏当前图片到 Eagle" disabled={busy} onClick={()=>invoke('eagle','quick')}><ServiceLogo name="eagle" tone="white"/></button>}
-  </div>,panelContainer)}
   {saved&&<span className="jc-history"><Check size={12}/>{[features.download&&history.download.length?'已下载 '+history.download.length+' 张':'',features.eagle&&history.eagle.length?'Eagle '+history.eagle.length+' 项':'',features.feishu&&history.feishu?'已同步飞书':''].filter(Boolean).join(' · ')}</span>}
   {notice&&createPortal(<div className="jc-toast" role="status"><button onClick={settings}>{notice.text}{notice.warn?' ›':''}</button><button aria-label="关闭提示" onClick={()=>setNotice(undefined)}>×</button></div>,panelContainer)}
  </>;

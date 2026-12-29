@@ -3,7 +3,7 @@ import type {DownloadSettings} from './download-types';
 export type Shortcut = keyof DownloadSettings['shortcuts'];
 export const downloadDefaults: DownloadSettings = {
  template:'{title}_{index}',prefix:'素材',conflict:'rename',
- quick:false, hover:true, multiFolder:false, allFolder:true,
+ quick:false, multiFolder:false, allFolder:true,
  shortcuts:{save:'Alt+Shift+J',select:'Alt+Shift+M',eagle:'Alt+Shift+E',sync:'Alt+Shift+S'}
 };
 
@@ -30,7 +30,7 @@ export function settingsFrom(value?: Partial<DownloadSettings>): DownloadSetting
  for(const k of Object.keys(shortcuts) as Shortcut[]) shortcuts[k]=shortcutString(s.shortcuts[k]);
  const used=Object.values(shortcuts).filter(Boolean);
  if(used.length!==new Set(used).size)throw new Error('多个操作不能使用同一个快捷键');
- return {template:s.template,prefix:s.prefix,conflict:s.conflict,quick:!!s.quick,hover:!!s.hover,
+ return {template:s.template,prefix:s.prefix,conflict:s.conflict,quick:!!s.quick,
          multiFolder:!!s.multiFolder,allFolder:!!s.allFolder,shortcuts};
 }
 

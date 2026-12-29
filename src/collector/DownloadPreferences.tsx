@@ -60,7 +60,7 @@ const CONFLICT_OPTIONS: Array<{
 ];
 
 const TOGGLE_ITEMS: Array<{
-  key: 'quick' | 'hover' | 'multiFolder' | 'allFolder';
+  key: 'quick' | 'multiFolder' | 'allFolder';
   label: string;
   desc: string;
 }> = [
@@ -68,11 +68,6 @@ const TOGGLE_ITEMS: Array<{
     key: 'quick',
     label: '快捷保存',
     desc: '按当前默认目录与规则一键保存，减少重复确认',
-  },
-  {
-    key: 'hover',
-    label: '悬停快捷按钮',
-    desc: '鼠标移到作品图片上时显示轻量下载入口',
   },
   {
     key: 'multiFolder',
@@ -109,7 +104,6 @@ function cloneSettings(v: DownloadSettings): DownloadSettings {
     prefix: v.prefix,
     conflict: v.conflict,
     quick: v.quick,
-    hover: v.hover,
     multiFolder: v.multiFolder,
     allFolder: v.allFolder,
     shortcuts: {
@@ -127,7 +121,6 @@ function serializeSettings(v: DownloadSettings): string {
     v.prefix,
     v.conflict,
     v.quick,
-    v.hover,
     v.multiFolder,
     v.allFolder,
     v.shortcuts.save,
