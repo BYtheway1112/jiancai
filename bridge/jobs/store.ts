@@ -10,7 +10,7 @@ export const BROWSER_RESOURCE = 'chrome_browser';
 const DEFAULT_LEASE_TTL_MS = 90_000;
 const WS_DIAG_NAME = 'chrome';
 
-export type TaskKind = 'archive_excel' | 'archive_manifest' | 'download_video';
+export type TaskKind = 'archive_excel' | 'archive_manifest' | 'download_video' | 'download_media';
 export function isBatchTaskKind(kind: TaskKind): boolean {
     return kind === 'archive_excel' || kind === 'archive_manifest';
 }
@@ -41,6 +41,9 @@ export type TaskRecord = {
     dedupKey: string;
     agentId?: string;
     owner?: string;
+    forceRedownload?: boolean;
+    allowSilent?: boolean;
+    convertWebpToPng?: boolean;
     stateReason?: string;
     platformStates: PlatformStates;
     reportIndex?: string;
@@ -242,6 +245,9 @@ export class JobStore {
                 dedup_key TEXT NOT NULL UNIQUE,
                 agent_id TEXT,
                 owner TEXT,
+                force_redownload INTEGER NOT NULL DEFAULT 0,
+                allow_silent INTEGER NOT NULL DEFAULT 0,
+                convert_webp_to_png INTEGER NOT NULL DEFAULT 1,
                 state_reason TEXT,
                 platform_state_json TEXT NOT NULL DEFAULT '{}',
                 report_index TEXT,
@@ -271,7 +277,11 @@ export class JobStore {
                 advice TEXT,
                 relative_path TEXT,
                 media_json TEXT,
+                metadata_json TEXT,
+                audio_status TEXT,
                 route TEXT,
+                reused_from_task_id TEXT,
+                reused_from_path TEXT,
                 rounds INTEGER NOT NULL DEFAULT 0,
                 pending_commit_part TEXT,
                 pending_commit_media_json TEXT,
@@ -320,16 +330,37 @@ export class JobStore {
         if (!taskCols.some(c => c.name === 'state_reason')) {
             this.db.exec('ALTER TABLE tasks ADD COLUMN state_reason TEXT');
         }
+        if (!taskCols.some(c => c.name === 'force_redownload')) this.db.exec('ALTER TABLE tasks ADD COLUMN force_redownload INTEGER NOT NULL DEFAULT 0');
+        if (!taskCols.some(c => c.name === 'allow_silent')) this.db.exec('ALTER TABLE tasks ADD COLUMN allow_silent INTEGER NOT NULL DEFAULT 0');
+        if (!taskCols.some(c => c.name === 'convert_webp_to_png')) this.db.exec('ALTER TABLE tasks ADD COLUMN convert_webp_to_png INTEGER NOT NULL DEFAULT 1');
         const itemCols = this.db.prepare('PRAGMA table_info(items)').all() as Array<{ name: string }>;
         if (!itemCols.some(c => c.name === 'reason_detail')) {
             this.db.exec('ALTER TABLE items ADD COLUMN reason_detail TEXT');
         }
+        if (!itemCols.some(c => c.name === 'metadata_json')) this.db.exec('ALTER TABLE items ADD COLUMN metadata_json TEXT');
+        if (!itemCols.some(c => c.name === 'audio_status')) this.db.exec('ALTER TABLE items ADD COLUMN audio_status TEXT');
+        if (!itemCols.some(c => c.name === 'reused_from_task_id')) this.db.exec('ALTER TABLE items ADD COLUMN reused_from_task_id TEXT');
+        if (!itemCols.some(c => c.name === 'reused_from_path')) this.db.exec('ALTER TABLE items ADD COLUMN reused_from_path TEXT');
+        const cacheCols = this.db.prepare('PRAGMA table_info(media_cache)').all() as Array<{ name: string }>;
+        if (cacheCols.length && !cacheCols.some(c => c.name === 'relative_path')) this.db.exec("ALTER TABLE media_cache ADD COLUMN relative_path TEXT NOT NULL DEFAULT ''");
         const leaseCols = this.db.prepare('PRAGMA table_info(resource_leases)').all() as Array<{ name: string }>;
         if (!leaseCols.some(c => c.name === 'holder_kind')) this.db.exec('ALTER TABLE resource_leases ADD COLUMN holder_kind TEXT');
         if (!leaseCols.some(c => c.name === 'owner')) this.db.exec('ALTER TABLE resource_leases ADD COLUMN owner TEXT');
 
         // Create indexes after all columns are guaranteed to exist on both fresh and migrated databases
         this.db.exec(`
+            CREATE TABLE IF NOT EXISTS media_cache (
+                work_key TEXT PRIMARY KEY,
+                file_path TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                bytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                media_json TEXT NOT NULL,
+                metadata_json TEXT,
+                audio_status TEXT,
+                verified_at TEXT NOT NULL,
+                source_task_id TEXT
+            );
             CREATE INDEX IF NOT EXISTS idx_tasks_output_dir ON tasks(output_dir);
             CREATE INDEX IF NOT EXISTS idx_tasks_output_alias ON tasks(output_alias);
             CREATE INDEX IF NOT EXISTS idx_tasks_updated_at ON tasks(updated_at);
@@ -338,6 +369,7 @@ export class JobStore {
             CREATE INDEX IF NOT EXISTS idx_items_task_status ON items(task_id, status);
             CREATE INDEX IF NOT EXISTS idx_items_task_key ON items(task_id, work_key);
             CREATE INDEX IF NOT EXISTS idx_items_platform_work_id ON items(platform, work_id);
+            CREATE INDEX IF NOT EXISTS idx_media_cache_verified_at ON media_cache(verified_at);
         `);
     }
 
@@ -375,6 +407,9 @@ export class JobStore {
             ...(typeof r.agent_id === 'string' && r.agent_id ? { agentId: r.agent_id } : {}),
             ...(typeof r.holder_kind === 'string' && r.holder_kind ? { holderKind: r.holder_kind } : {}),
             ...(typeof r.owner === 'string' && r.owner ? { owner: r.owner } : {}),
+            ...(Boolean(r.force_redownload) ? { forceRedownload: true } : {}),
+            ...(Boolean(r.allow_silent) ? { allowSilent: true } : {}),
+            ...(r.convert_webp_to_png === 0 ? { convertWebpToPng: false } : {}),
             ...(typeof r.state_reason === 'string' && r.state_reason ? { stateReason: r.state_reason } : {}),
             platformStates: typeof r.platform_state_json === 'string' ? JSON.parse(r.platform_state_json) : {},
             ...(typeof r.report_index === 'string' ? { reportIndex: r.report_index } : {}),
@@ -406,7 +441,11 @@ export class JobStore {
         if (typeof r.advice === 'string' && r.advice) entry.advice = r.advice;
         if (typeof r.relative_path === 'string' && r.relative_path) entry.relativePath = r.relative_path;
         if (typeof r.media_json === 'string' && r.media_json) entry.media = JSON.parse(r.media_json) as Media;
+        if (typeof r.metadata_json === 'string' && r.metadata_json) entry.metadata = JSON.parse(r.metadata_json);
+        if (typeof r.audio_status === 'string' && r.audio_status) entry.audioStatus = r.audio_status as Entry['audioStatus'];
         if (typeof r.route === 'string' && r.route) entry.route = r.route as Entry['route'];
+        if (typeof r.reused_from_task_id === 'string' && r.reused_from_task_id) entry.reusedFromTaskId = r.reused_from_task_id;
+        if (typeof r.reused_from_path === 'string' && r.reused_from_path) entry.reusedFromPath = r.reused_from_path;
 
         return {
             taskId: String(r.task_id),
@@ -478,6 +517,9 @@ export class JobStore {
         dedupKey: string;
         agentId?: string;
         owner?: string;
+        forceRedownload?: boolean;
+        allowSilent?: boolean;
+        convertWebpToPng?: boolean;
         rows: Row[];
     }): { task: TaskRecord; duplicate: boolean; totalRows: number } {
         return this.withTransaction(() => {
@@ -545,8 +587,9 @@ export class JobStore {
                 INSERT INTO tasks (
                     task_id, kind, state, revision, input_path, input_sha256, selection_json,
                     source_ref, output_alias, output_dir, dedup_key, agent_id, owner,
+                    force_redownload, allow_silent, convert_webp_to_png,
                     platform_state_json, created_at, updated_at
-                ) VALUES (?, ?, 'queued', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, 'queued', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(
                 taskId,
                 params.kind,
@@ -559,6 +602,9 @@ export class JobStore {
                 params.dedupKey,
                 safeAgentId,
                 safeOwner,
+                params.forceRedownload ? 1 : 0,
+                params.allowSilent ? 1 : 0,
+                params.convertWebpToPng !== false ? 1 : 0,
                 JSON.stringify(platformStates),
                 now,
                 now,
@@ -568,8 +614,8 @@ export class JobStore {
                 INSERT INTO items (
                     task_id, idx, platform, sheet, row_num, work_id, work_key,
                     title, author, duration, has_audio, status, reason, stage, advice,
-                    rounds, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                    metadata_json, audio_status, rounds, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
             `);
 
             params.rows.forEach((r, idx) => {
@@ -595,6 +641,8 @@ export class JobStore {
                     reason,
                     stage,
                     advice,
+                    r.metadata ? JSON.stringify(r.metadata) : null,
+                    r.hasAudio === false ? 'silent_allowed' : null,
                     now,
                 );
             });
@@ -1078,7 +1126,11 @@ export class JobStore {
             advice?: string | null;
             relativePath?: string | null;
             media?: Media | null;
+            metadata?: import('../contracts/index.js').WorkMetadata | null;
+            audioStatus?: Entry['audioStatus'] | null;
             route?: Entry['route'] | null;
+            reusedFromTaskId?: string | null;
+            reusedFromPath?: string | null;
             rounds?: number;
             clearPendingCommit?: boolean;
         },
@@ -1101,7 +1153,11 @@ export class JobStore {
             if (patch.advice !== undefined) { sets.push('advice = ?'); vals.push(patch.advice ? redactSecrets(patch.advice) : null); }
             if (patch.relativePath !== undefined) { sets.push('relative_path = ?'); vals.push(patch.relativePath); }
             if (patch.media !== undefined) { sets.push('media_json = ?'); vals.push(patch.media ? JSON.stringify(patch.media) : null); }
+            if (patch.metadata !== undefined) { sets.push('metadata_json = ?'); vals.push(patch.metadata ? JSON.stringify(patch.metadata) : null); }
+            if (patch.audioStatus !== undefined) { sets.push('audio_status = ?'); vals.push(patch.audioStatus ?? null); }
             if (patch.route !== undefined) { sets.push('route = ?'); vals.push(patch.route); }
+            if (patch.reusedFromTaskId !== undefined) { sets.push('reused_from_task_id = ?'); vals.push(patch.reusedFromTaskId ?? null); }
+            if (patch.reusedFromPath !== undefined) { sets.push('reused_from_path = ?'); vals.push(patch.reusedFromPath ?? null); }
             if (patch.rounds !== undefined) { sets.push('rounds = ?'); vals.push(patch.rounds); }
             if (patch.clearPendingCommit) {
                 sets.push('pending_commit_part = NULL', 'pending_commit_media_json = NULL', 'pending_commit_route = NULL');
@@ -1120,6 +1176,43 @@ export class JobStore {
             const row = this.db.prepare('SELECT revision FROM tasks WHERE task_id = ?').get(taskId) as { revision: number } | undefined;
             return row?.revision ?? 0;
         });
+    }
+
+    getMediaCache(workKey: string): {
+        workKey: string; filePath: string; relativePath: string; bytes: number; sha256: string; media: Media;
+        metadata?: import('../contracts/index.js').WorkMetadata; audioStatus?: Entry['audioStatus'];
+        verifiedAt: string; sourceTaskId?: string;
+    } | undefined {
+        const row = this.db.prepare('SELECT * FROM media_cache WHERE work_key = ?').get(workKey) as Record<string, unknown> | undefined;
+        if (!row) return undefined;
+        try {
+            return {
+                workKey: String(row.work_key), filePath: String(row.file_path), relativePath: String(row.relative_path), bytes: Number(row.bytes), sha256: String(row.sha256),
+                media: JSON.parse(String(row.media_json)) as Media,
+                ...(typeof row.metadata_json === 'string' ? {metadata: JSON.parse(row.metadata_json)} : {}),
+                ...(typeof row.audio_status === 'string' ? {audioStatus: row.audio_status as Entry['audioStatus']} : {}),
+                verifiedAt: String(row.verified_at),
+                ...(typeof row.source_task_id === 'string' ? {sourceTaskId: row.source_task_id} : {}),
+            };
+        } catch { return undefined; }
+    }
+
+    upsertMediaCache(params: {
+        workKey: string; filePath: string; relativePath: string; bytes: number; sha256: string; media: Media;
+        metadata?: import('../contracts/index.js').WorkMetadata; audioStatus?: Entry['audioStatus']; sourceTaskId?: string;
+    }): void {
+        this.db.prepare(`
+            INSERT INTO media_cache(work_key,file_path,relative_path,bytes,sha256,media_json,metadata_json,audio_status,verified_at,source_task_id)
+            VALUES(?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(work_key) DO UPDATE SET file_path=excluded.file_path,relative_path=excluded.relative_path,bytes=excluded.bytes,sha256=excluded.sha256,
+              media_json=excluded.media_json,metadata_json=excluded.metadata_json,audio_status=excluded.audio_status,
+              verified_at=excluded.verified_at,source_task_id=excluded.source_task_id
+        `).run(params.workKey, params.filePath, params.relativePath, params.bytes, params.sha256, JSON.stringify(params.media), params.metadata ? JSON.stringify(params.metadata) : null,
+            params.audioStatus ?? null, new Date().toISOString(), params.sourceTaskId ?? null);
+    }
+
+    deleteMediaCache(workKey: string): void {
+        this.db.prepare('DELETE FROM media_cache WHERE work_key = ?').run(workKey);
     }
 
     computeCounts(items: ItemRecord[]): TaskCounts {

@@ -1,10 +1,11 @@
 import {douyinImageSource,xhsImageSource} from '../utils/image-source';
 import {videoSources} from './douyin-video';
 import {xhsVideoTrack} from './xhs-video';
+import type {WorkMetadata} from '../../bridge/contracts';
 export type Platform = 'xhs' | 'dy';
 export type Value = string | number | string[];
 export interface Media { field: string; url: string; name: string; size?: number; sources?: string[]; branded?: boolean; blob?: Blob }
-export interface Post { key: string; platform: Platform; id: string; fields: Record<string, Value>; media: Media[]; warnings: string[] }
+export interface Post { key: string; platform: Platform; id: string; fields: Record<string, Value>; media: Media[]; warnings: string[]; metadata?: WorkMetadata }
 export interface Target { id: string; name: string; platform: Platform; base: string; table: string; mapping: Record<string,string>; contentType?: 'video' | 'image' }
 export const LIMIT = 20 * 1024 * 1024;
 export const schemas: Record<Platform,string[]> = {
@@ -24,6 +25,16 @@ export function numberValue(v: unknown): number | undefined {
  return m ? Number(m[1]) * ({万:1e4,亿:1e8,w:1e4,k:1e3}[m[2]?.toLowerCase()] || 1) : undefined;
 }
 function url(v:any): string | undefined { return typeof v === 'string' ? v.replace(/^http:/,'https:') : undefined; }
+function canonicalUrl(value: string, platform: Platform): string {
+ try {
+  const u = new URL(value); u.search = ''; u.hash = '';
+  return u.toString();
+ } catch { return platform === 'dy' ? `https://www.douyin.com/video/${value}` : `https://www.xiaohongshu.com/explore/${value}`; }
+}
+function hashtagsFromText(value: unknown): string[] {
+ const text = String(value || '');
+ return [...new Set([...text.matchAll(/#([^#\s\n]+)/g)].map(m => m[1]).filter(Boolean))];
+}
 function first(v:any): string | undefined { return url(v?.url_list?.[0] || v?.url_default || v?.url_pre || v?.info_list?.find((x:any)=>x.image_scene==='WB_DFT')?.url || v?.info_list?.[0]?.url || v?.url); }
 function isDouyinPlaybackEndpoint(value:string): boolean {
   try {
@@ -99,7 +110,25 @@ export function normalize(platform:Platform, raw:any, source:string, author?:any
   }
   else {const src=resolveDouyinVideoUrl(video);put('视频文件链接',src);add('视频文件',src,'mp4',0,numberValue(video.download_addr?.data_size||video.play_addr?.data_size));const audio=first(raw.music?.play_url);put('音频文件链接',audio);add('音频文件',audio,'mp3');}
  }
- return {key:`${platform}:${id}`,platform,id,fields,media,warnings};
+ const description = platform === 'xhs' ? String(fields['笔记内容'] || '') : String(fields['视频描述'] || '');
+ const title = platform === 'xhs' ? String(fields['笔记标题'] || '') : String(fields['视频描述'] || '').split('\n')[0].trim();
+ const hashtags = platform === 'xhs'
+  ? [...new Set([...(Array.isArray(fields['笔记话题']) ? fields['笔记话题'] as string[] : []), ...hashtagsFromText(description)])]
+  : [...new Set([...(Array.isArray(fields['视频话题']) ? fields['视频话题'] as string[] : []), ...hashtagsFromText(description)])];
+ const publishedAt = numberValue(fields['发布时间']) ?? null;
+ const authorName = String(platform === 'xhs' ? fields['博主昵称'] || '' : fields['达人昵称'] || '');
+ const authorId = String(platform === 'xhs' ? fields['博主ID'] || '' : fields['达人UID'] || '') || null;
+ const profileUrl = String(platform === 'xhs' ? fields['博主链接'] || '' : fields['达人链接'] || '') || null;
+ const metadata: WorkMetadata = {
+  platform, id, key: `${platform === 'dy' ? 'douyin' : 'xiaohongshu'}:${id}`,
+  canonicalUrl: canonicalUrl(source, platform), mediaType: platform === 'xhs' ? (fields['笔记类型'] === '图文' ? 'image_gallery' : 'video') : (fields['视频类型'] === '图集' ? 'image_gallery' : 'video'),
+  title, desc: description, hashtags, publishedAt, publishedAtIso: publishedAt ? new Date(publishedAt).toISOString() : null,
+  author: {name: authorName, id: authorId, ...(platform === 'dy' ? {secUid: String(raw.author?.sec_uid || author?.sec_uid || '') || null} : {}), profileUrl},
+  collection: platform === 'dy' && (raw.mix_info?.mix_id || raw.mix_info?.mix_name) ? {id: String(raw.mix_info.mix_id || '') || null, title: String(raw.mix_info.mix_name || '') || null} : null,
+  ...(platform === 'xhs' && fields['图片数量'] !== undefined ? {imageCount: Number(fields['图片数量'])} : {}),
+  ...(platform === 'dy' && fields['图片数量'] !== undefined ? {imageCount: Number(fields['图片数量'])} : {}),
+ };
+ return {key:`${platform}:${id}`,platform,id,fields,media,warnings,metadata};
 }
 function xhsApiKeys(value:any):any {
  if(Array.isArray(value))return value.map(xhsApiKeys);

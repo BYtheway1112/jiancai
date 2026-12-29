@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
-import type { Binding, CommentReadResult, DiscoverBinding, DiscoverReadResult, Failure, FromChrome, FromService, Platform, TabTakenDetail } from '../contracts/index.js';
+import type { Binding, CommentReadResult, DiscoverBinding, DiscoverReadResult, Failure, FromChrome, FromService, Platform, TabTakenDetail, WorkMetadata } from '../contracts/index.js';
 import { PORT } from '../contracts/index.js';
 import { fromChromeSchema } from './schemas.js';
 import {
@@ -62,6 +62,9 @@ export type ResolvedSources = {
     title: string;
     author: string;
     duration?: number;
+    mediaType?: 'video'|'image_gallery'|'unknown';
+    workMetadata?: WorkMetadata;
+    imageUrls?: string[];
 };
 
 export type ChromeBridgeOptions = {
@@ -547,6 +550,9 @@ export class ChromeBridgeServer extends EventEmitter {
                 title: msg.title,
                 author: msg.author,
                 ...(msg.duration !== undefined ? { duration: msg.duration } : {}),
+                ...(msg.mediaType ? {mediaType: msg.mediaType} : {}),
+                ...(msg.workMetadata ? {workMetadata: msg.workMetadata as WorkMetadata} : {}),
+                ...(msg.imageUrls ? {imageUrls: msg.imageUrls} : {}),
             });
             return;
         }
@@ -800,6 +806,23 @@ export class ChromeBridgeServer extends EventEmitter {
         }
     }
 
+    async inspectWork(params: {taskId: string; platform: Platform; expectedId: string; page: string}): Promise<WorkMetadata> {
+        if (!isAllowedPageUrl(params.page, params.platform)) throw new BridgeError('invalid_page', 'Page URL is outside allowed platform boundaries');
+        if (!this.connected || !this.session) throw new ChromeRequestError('offline', 'Chrome extension is offline');
+        if (this.busy) throw new BridgeError('chrome_busy', 'Another Chrome request is already in progress');
+        this.busy = true;
+        this.generation += 1;
+        const binding: Binding = {requestId: crypto.randomUUID(), taskId: params.taskId, platform: params.platform, expectedId: params.expectedId, generation: this.generation};
+        try {
+            const resolved = await this.performResolve(binding, params.page);
+            if (!resolved.workMetadata) throw new BridgeError('metadata_unavailable', '扩展未返回完整作品元数据');
+            return resolved.workMetadata;
+        } finally {
+            this.sendRelease(binding);
+            this.busy = false;
+        }
+    }
+
     async extractComments(params: {
         taskId: string;
         platform: Platform;
@@ -867,6 +890,10 @@ export class ChromeBridgeServer extends EventEmitter {
         limit: number;
         since?: number;
         until?: number;
+        afterWorkId?: string;
+        beforeWorkId?: string;
+        keyword?: string;
+        excludeIds?: string[];
         keywords?: string[];
         contentType?: 'video'|'image';
     }): Promise<DiscoverReadResult> {
@@ -908,6 +935,10 @@ export class ChromeBridgeServer extends EventEmitter {
                     limit: Math.max(1, Math.min(5000, Math.floor(params.limit))),
                     ...(params.since !== undefined ? {since: params.since} : {}),
                     ...(params.until !== undefined ? {until: params.until} : {}),
+                    ...(params.afterWorkId ? {afterWorkId: params.afterWorkId} : {}),
+                    ...(params.beforeWorkId ? {beforeWorkId: params.beforeWorkId} : {}),
+                    ...(params.keyword ? {keyword: params.keyword} : {}),
+                    ...(params.excludeIds?.length ? {excludeIds: params.excludeIds.slice(0, 5000)} : {}),
                     ...(params.keywords?.length ? {keywords: params.keywords.slice(0, 32)} : {}),
                     ...(params.contentType ? {contentType: params.contentType} : {}),
                 });

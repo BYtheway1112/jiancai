@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Config, Platform } from '../contracts/index.js';
 
-export const VERSION = '0.8.3';
+export const VERSION = '0.9.0';
 export const SINGLE_TASKS_SUBDIR = '单条任务';
 
 export class BridgeError extends Error {
@@ -391,7 +391,7 @@ export function defaultOutputAlias(config: Config, kind: 'batch' | 'single'): st
 export async function verifyAuthorizedTaskOutput(
     outputAlias: string,
     expectedDir: string,
-    kind: 'archive_excel' | 'archive_manifest' | 'download_video',
+    kind: 'archive_excel' | 'archive_manifest' | 'download_video' | 'download_media',
     config: Config,
 ): Promise<string> {
     const { dir: currentAliasRoot } = await resolveOutputDir(outputAlias, config, { create: false });

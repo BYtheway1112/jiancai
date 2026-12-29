@@ -5,7 +5,7 @@ import type { Method } from '../contracts/index.js';
 import { safeError } from '../service/security.js';
 import { methodSchemas as ToolSchemas } from '../service/schemas.js';
 
-export const CLI_VERSION = '0.8.3';
+export const CLI_VERSION = '0.9.0';
 
 export interface CliBridgeDeps {
     call(method: Method, args: Record<string, unknown>): Promise<any>;
@@ -46,6 +46,12 @@ const HELP_TEXT = `简采本机归档 CLI (jiancai v${CLI_VERSION})
     --output <别名>              输出目录别名（省略时优先 single）
     --agent-id <ID>              可选，提交来源 Agent 标识
     --owner <所有者>             可选，任务所有者标识
+    --force-redownload           忽略本地已验证缓存
+    --allow-silent               显式允许无音轨视频
+  download-media <url> [选项]    自动识别并下载视频或整组图集
+    --media-mode <auto|video|image>
+    --convert-webp-to-png / --no-convert-webp-to-png
+  inspect-work <url>             只读读取完整脱敏作品元数据
   comments <url> [选项]         提取作品评论文字并保存 JSON/CSV
     --limit <条数>               最多提取的评论数（默认 1000）
     --no-replies                 不提取回复评论（默认不提取）
@@ -64,7 +70,7 @@ const HELP_TEXT = `简采本机归档 CLI (jiancai v${CLI_VERSION})
   archive-manifest <manifestId> [选项]  用户确认后执行归档清单中的视频
     --indices <1,2-4>            可选，指定清单 1-based 条目
     --rows <1,2-4>               可选，--indices 的兼容别名
-    --content-type <video|image> 默认只处理视频，图片计入 skipped_non_video
+    --content-type <video|image|all> 默认只处理视频，图片计入 skipped_non_video
     --output <别名>              输出批次目录别名（默认 default）
     --dry-run                    只读预检，不建任务、不下载
   task <taskId> [选项]           查询任务进度与计数
@@ -213,6 +219,10 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
                     const { value, nextIndex } = extractOption(rest, i, '--owner');
                     payload.owner = value;
                     i = nextIndex;
+                } else if (tok === '--force-redownload') {
+                    payload.forceRedownload = true;
+                } else if (tok === '--allow-silent') {
+                    payload.allowSilent = true;
                 } else if (tok.startsWith('-')) {
                     throw new CliUsageError('download 包含不支持的选项');
                 } else if (!payload.url) {
@@ -226,6 +236,47 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
                 throw new CliUsageError(validated.error.issues[0]?.message || 'download 参数校验失败');
             }
             return { kind: 'rpc', method: 'download_video', args: validated.data, json };
+        }
+
+        case 'download-media': {
+            const payload: Record<string, unknown> = {};
+            for (let i = 0; i < rest.length; i++) {
+                const tok = rest[i];
+                if (tok === '--expected-id' || tok.startsWith('--expected-id=')) {
+                    const {value, nextIndex} = extractOption(rest, i, '--expected-id'); payload.expectedId = value; i = nextIndex;
+                } else if (tok === '--output' || tok.startsWith('--output=')) {
+                    const {value, nextIndex} = extractOption(rest, i, '--output'); payload.output = value; i = nextIndex;
+                } else if (tok === '--media-mode' || tok.startsWith('--media-mode=')) {
+                    const {value, nextIndex} = extractOption(rest, i, '--media-mode'); payload.mediaMode = value; i = nextIndex;
+                } else if (tok === '--convert-webp-to-png') payload.convertWebpToPng = true;
+                else if (tok === '--no-convert-webp-to-png') payload.convertWebpToPng = false;
+                else if (tok === '--force-redownload') payload.forceRedownload = true;
+                else if (tok === '--allow-silent') payload.allowSilent = true;
+                else if (tok === '--agent-id' || tok.startsWith('--agent-id=')) { const {value, nextIndex} = extractOption(rest, i, '--agent-id'); payload.agentId = value; i = nextIndex; }
+                else if (tok === '--owner' || tok.startsWith('--owner=')) { const {value, nextIndex} = extractOption(rest, i, '--owner'); payload.owner = value; i = nextIndex; }
+                else if (tok.startsWith('-')) throw new CliUsageError('download-media 包含不支持的选项');
+                else if (!payload.url) payload.url = tok;
+                else throw new CliUsageError('download-media 包含多余的位置参数');
+            }
+            const validated = ToolSchemas.download_media.safeParse(payload);
+            if (!validated.success) throw new CliUsageError(validated.error.issues[0]?.message || 'download-media 参数校验失败');
+            return {kind: 'rpc', method: 'download_media', args: validated.data, json};
+        }
+
+        case 'inspect-work': {
+            const payload: Record<string, unknown> = {};
+            for (let i = 0; i < rest.length; i++) {
+                const tok = rest[i];
+                if (tok === '--expected-id' || tok.startsWith('--expected-id=')) { const {value, nextIndex} = extractOption(rest, i, '--expected-id'); payload.expectedId = value; i = nextIndex; }
+                else if (tok === '--agent-id' || tok.startsWith('--agent-id=')) { const {value, nextIndex} = extractOption(rest, i, '--agent-id'); payload.agentId = value; i = nextIndex; }
+                else if (tok === '--owner' || tok.startsWith('--owner=')) { const {value, nextIndex} = extractOption(rest, i, '--owner'); payload.owner = value; i = nextIndex; }
+                else if (tok.startsWith('-')) throw new CliUsageError('inspect-work 包含不支持的选项');
+                else if (!payload.url) payload.url = tok;
+                else throw new CliUsageError('inspect-work 包含多余的位置参数');
+            }
+            const validated = ToolSchemas.inspect_work.safeParse(payload);
+            if (!validated.success) throw new CliUsageError(validated.error.issues[0]?.message || 'inspect-work 参数校验失败');
+            return {kind: 'rpc', method: 'inspect_work', args: validated.data, json};
         }
 
         case 'comments': {
@@ -295,6 +346,10 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
                     i = nextIndex;
                 } else if (tok === '--dry-run') {
                     payload.dryRun = true;
+                } else if (tok === '--force-redownload') {
+                    payload.forceRedownload = true;
+                } else if (tok === '--allow-silent') {
+                    payload.allowSilent = true;
                 } else if (tok === '--agent-id' || tok.startsWith('--agent-id=')) {
                     const { value, nextIndex } = extractOption(rest, i, '--agent-id');
                     payload.agentId = value;
@@ -343,6 +398,10 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
                     i = nextIndex;
                 } else if (tok === '--dry-run') {
                     payload.dryRun = true;
+                } else if (tok === '--force-redownload') {
+                    payload.forceRedownload = true;
+                } else if (tok === '--allow-silent') {
+                    payload.allowSilent = true;
                 } else if (tok === '--agent-id' || tok.startsWith('--agent-id=')) {
                     const { value, nextIndex } = extractOption(rest, i, '--agent-id');
                     payload.agentId = value;
@@ -596,7 +655,7 @@ export async function runCli(
 
         if (parsed.kind === 'help') {
             if (parsed.json) {
-                io.stdout(JSON.stringify({ name: 'jiancai', version: CLI_VERSION, commands: ['start', 'stop', 'pair', 'unpair', 'mcp', 'status', 'download', 'comments', 'archive', 'task', 'tasks', 'queue', 'cancel', 'resume', 'retry', 'report'] }));
+                io.stdout(JSON.stringify({ name: 'jiancai', version: CLI_VERSION, commands: ['start', 'stop', 'pair', 'unpair', 'mcp', 'status', 'download', 'download-media', 'inspect-work', 'comments', 'archive', 'archive-manifest', 'task', 'tasks', 'queue', 'cancel', 'resume', 'retry', 'report'] }));
             } else {
                 io.stdout(HELP_TEXT.trimEnd());
             }

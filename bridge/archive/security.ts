@@ -69,7 +69,7 @@ export function sanitizeIdForFile(raw: string): string {
     return cleaned || 'unknown';
 }
 
-export const ALLOWED_MEDIA_EXTS = new Set(['mp4', 'mov', 'webm', 'mkv', 'flv', 'ts', 'avi']);
+export const ALLOWED_MEDIA_EXTS = new Set(['mp4', 'mov', 'webm', 'mkv', 'flv', 'ts', 'avi', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'avif']);
 
 export function assertAllowedExt(raw: string): string {
     const cleaned = String(raw ?? '').toLowerCase().trim();

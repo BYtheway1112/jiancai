@@ -11,6 +11,8 @@ function createRecorder() {
     const responses = new Map<Method, any>([
         ['jiancai_status', { service: 'running', extension: 'connected', version: '0.5.0' }],
         ['download_video', { taskId: 'dl-01', state: 'queued', totalRows: 1 }],
+        ['download_media', { taskId: 'media-01', state: 'queued', totalRows: 1 }],
+        ['inspect_work', { platform: 'dy', id: '1234567890123456789', title: 'demo' }],
         ['archive_excel', { taskId: 'demo-01', state: 'queued', totalRows: 5 }],
         ['get_task', { taskId: 'demo-01', state: 'running', completed: 2, totalRows: 5 }],
         ['resume_task', { taskId: 'demo-01', state: 'queued' }],
@@ -229,4 +231,21 @@ test('CLI supports agentId/owner options and tasks/queue/cancel commands with --
     assert.throws(() => parseCliArgs(['download', 'https://www.douyin.com/video/1234567890123456789', '--agent-id', 'bad agent/id?x=1']));
     assert.throws(() => parseCliArgs(['tasks', '--state', 'unknown_state']));
     assert.throws(() => parseCliArgs(['cancel', 'demo-01', '--reason', 'https://evil.com/?token=123']));
+});
+
+test('CLI exposes v0.9.0 media and metadata commands with safety flags', () => {
+    assert.deepEqual(parseCliArgs([
+        'download-media', 'https://www.douyin.com/video/1234567890123456789',
+        '--media-mode', 'auto', '--no-convert-webp-to-png', '--force-redownload', '--allow-silent', '--json',
+    ]), {
+        kind: 'rpc', method: 'download_media', json: true,
+        args: {
+            url: 'https://www.douyin.com/video/1234567890123456789', mediaMode: 'auto', convertWebpToPng: false,
+            forceRedownload: true, allowSilent: true,
+        },
+    });
+    assert.deepEqual(parseCliArgs(['inspect-work', '18 复制打开抖音 https://www.douyin.com/video/1234567890123456789', '--json']), {
+        kind: 'rpc', method: 'inspect_work', json: true,
+        args: {url: '18 复制打开抖音 https://www.douyin.com/video/1234567890123456789'},
+    });
 });

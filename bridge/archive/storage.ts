@@ -157,6 +157,24 @@ export async function commit(root: string, part: string, row: Row, media: Media)
     return path.relative(rootReal, finalReal).split(path.sep).join('/');
 }
 
+export async function commitImage(root: string, part: string, row: Row, media: Media, index = 1): Promise<string> {
+    const {rootReal, targetReal: partReal} = await assertSafeExistingPath(root, part, {requireFile: true});
+    const rootDir = await ensureSafeRoot(rootReal);
+    const dir = path.join(rootDir, '图文', PLATFORM_DIR[row.platform], sanitizeTitle(row.title));
+    await ensureSafeRoot(dir);
+    const ext = assertAllowedExt(media.ext === 'jpeg' ? 'jpg' : media.ext);
+    const target = path.join(dir, `image-${String(index).padStart(2, '0')}.${ext}`);
+    let final = target;
+    for (let attempt = 2; ; attempt += 1) {
+        try { await link(partReal, final); break; } catch (err: any) {
+            if (err?.code !== 'EEXIST') throw err;
+            final = path.join(dir, `image-${String(index).padStart(2, '0')}_${attempt}.${ext}`);
+        }
+    }
+    await unlink(partReal);
+    return path.relative(rootDir, await realpath(final)).split(path.sep).join('/');
+}
+
 /**
  * Verify that an existing archived entry's file is safely inside `root`,
  * is not a symlink, matches expected byte size, and matches expected SHA-256.

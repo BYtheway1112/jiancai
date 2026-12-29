@@ -1,6 +1,6 @@
-# 简采本机归档桥接（jiancai-bridge v0.8.3）
+# 简采本机归档桥接（jiancai-bridge v0.9.0）
 
-`bridge` 是简采 0.8.3 的本机归档组件，提供 **CLI 命令行**、**本机后台服务** 与 **MCP 工具接口**，用于将小红书与抖音作品、视频和评论归档为结构化目录与报告。评论采集默认保存 JSON 和 CSV，Markdown 只在用户明确调用导出接口时生成。
+`bridge` 是简采 0.9.0 的本机归档组件，提供 **CLI 命令行**、**本机后台服务** 与 **MCP 工具接口**，用于将小红书与抖音作品、视频和评论归档为结构化目录与报告。评论采集默认保存 JSON 和 CSV，Markdown 只在用户明确调用导出接口时生成。
 
 ---
 
@@ -8,7 +8,7 @@
 
 - **Node.js**：`>= 22.14.0`
 - **FFmpeg / FFprobe**：已加入系统 `PATH`，或在配置文件中显式指定可执行文件路径（缺失时成片会被标记为 `unverified`）
-- **简采浏览器扩展**：0.8.3 及以上版本（用于配对后的受控补链、页面解析、主页/合集发现和评论读取）
+- **简采浏览器扩展**：0.9.0 及以上版本（用于配对后的受控补链、页面解析、主页/合集发现和评论读取）
 
 ---
 
@@ -17,7 +17,7 @@
 Release 中的 `jiancai-bridge-*.zip` 是已编译的运行包，包含 `dist` 和依赖清单。解压后直接安装运行依赖即可，不需要在运行包内重新编译。
 
 ```bash
-cd jiancai-bridge-0.8.3
+cd jiancai-bridge-0.9.0
 npm ci
 node dist/cli/index.js --help
 ```
@@ -158,8 +158,10 @@ jiancai download --output single --source-ref sample-dy --expected-id 1234567890
 
 ## 6. MCP 工具与自然语言入口
 
-`bridge` 提供 24 个受控 MCP 工具。原有视频、Excel、评论和任务工具继续保留，并新增：
+`bridge` 提供 26 个受控 MCP 工具。原有视频、Excel、评论和任务工具继续保留，并新增：
 - `jiancai_status`
+- `download_media`
+- `inspect_work`
 - `download_video`
 - `archive_excel`
 - `archive_manifest`

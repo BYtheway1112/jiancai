@@ -40,10 +40,31 @@ export const downloadVideoArgsSchema = z.object({
     output: safeAliasSchema.optional(),
     agentId: safeActorSchema.optional(),
     owner: safeActorSchema.optional(),
+    forceRedownload: z.boolean().optional(),
+    allowSilent: z.boolean().optional(),
 }).strict().refine(
     data => Boolean(data.url) !== Boolean(data.sourceRef),
     { message: 'Provide exactly one of url or sourceRef' },
 );
+
+export const inspectWorkArgsSchema = z.object({
+    url: z.string().trim().min(1).max(4096),
+    expectedId: z.string().trim().min(1).max(64).optional(),
+    agentId: safeActorSchema.optional(),
+    owner: safeActorSchema.optional(),
+}).strict();
+
+export const downloadMediaArgsSchema = z.object({
+    url: z.string().trim().min(1).max(4096),
+    expectedId: z.string().trim().min(1).max(64).optional(),
+    output: safeAliasSchema.optional(),
+    mediaMode: z.enum(['auto', 'video', 'image']).optional(),
+    convertWebpToPng: z.boolean().optional(),
+    forceRedownload: z.boolean().optional(),
+    allowSilent: z.boolean().optional(),
+    agentId: safeActorSchema.optional(),
+    owner: safeActorSchema.optional(),
+}).strict();
 
 export const extractCommentsArgsSchema = z.object({
     url: z.string().trim().min(1).max(4096),
@@ -102,6 +123,8 @@ export const archiveExcelArgsSchema = z.object({
     dryRun: z.boolean().optional(),
     agentId: safeActorSchema.optional(),
     owner: safeActorSchema.optional(),
+    forceRedownload: z.boolean().optional(),
+    allowSilent: z.boolean().optional(),
 }).strict();
 
 export const getTaskArgsSchema = z.object({
@@ -197,21 +220,29 @@ export const archiveManifestArgsSchema = z.object({
     manifestId: nonEmptyString.max(4096),
     indices: z.array(z.number().int().positive().max(1_000_000)).max(100_000).optional(),
     rows: z.array(z.number().int().positive().max(1_000_000)).max(100_000).optional(),
-    contentType: z.enum(['video', 'image']).optional(),
+    contentType: z.enum(['video', 'image', 'all']).optional(),
     dryRun: z.boolean().optional(),
     output: safeAliasSchema.optional(),
     agentId: safeActorSchema.optional(),
     owner: safeActorSchema.optional(),
+    forceRedownload: z.boolean().optional(),
+    allowSilent: z.boolean().optional(),
 }).strict();
 
 export const discoverArchiveManifestArgsSchema = z.object({
     url: z.string().trim().min(1).max(4096),
+    fromWorkUrl: z.string().trim().min(1).max(4096).optional(),
+    scope: z.enum(['creator', 'collection']).optional(),
     kind: z.enum(['creator', 'collection', 'series', 'mixed']).optional(),
     limit: z.number().int().positive().max(5000).optional(),
     since: z.number().int().nonnegative().optional(),
     until: z.number().int().nonnegative().optional(),
+    afterWorkId: z.string().trim().min(1).max(64).optional(),
+    beforeWorkId: z.string().trim().min(1).max(64).optional(),
+    keyword: z.string().trim().min(1).max(128).optional(),
+    excludeIds: z.array(z.string().trim().min(1).max(128)).max(5000).optional(),
     keywords: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
-    contentType: z.enum(['video', 'image']).optional(),
+    contentType: z.enum(['video', 'image', 'all']).optional(),
     output: safeAliasSchema.optional(),
     agentId: safeActorSchema.optional(),
     owner: safeActorSchema.optional(),
@@ -235,6 +266,8 @@ export const emptyArgsSchema = z.object({}).strict();
 export const methodSchemas = {
     jiancai_status: jiancaiStatusArgsSchema,
     download_video: downloadVideoArgsSchema,
+    download_media: downloadMediaArgsSchema,
+    inspect_work: inspectWorkArgsSchema,
     extract_comments: extractCommentsArgsSchema,
     resume_comments: resumeCommentsArgsSchema,
     filter_comments: filterCommentsArgsSchema,
@@ -267,6 +300,8 @@ export const ipcRequestSchema = z.object({
     method: z.enum([
         'jiancai_status',
         'download_video',
+        'download_media',
+        'inspect_work',
         'extract_comments',
         'resume_comments',
         'filter_comments',
@@ -347,6 +382,9 @@ export const fromChromeSchema: z.ZodType<FromChrome> = z.discriminatedUnion('typ
         title: z.string().max(512),
         author: z.string().max(256),
         duration: z.number().nonnegative().max(86400).optional(),
+        mediaType: z.enum(['video', 'image_gallery', 'unknown']).optional(),
+        workMetadata: z.any().optional(),
+        imageUrls: z.array(z.string().max(4096)).max(200).optional(),
     }).strict(),
     z.object({
         requestId: z.string().min(1).max(128),
@@ -363,6 +401,12 @@ export const fromChromeSchema: z.ZodType<FromChrome> = z.discriminatedUnion('typ
             platform: platformSchema,
             contentType: z.enum(['video', 'image']),
             publishedAt: z.number().finite().optional(),
+            desc: z.string().max(20000).optional(),
+            hashtags: z.array(z.string().max(256)).max(100).optional(),
+            mediaType: z.enum(['video', 'image_gallery']).optional(),
+            imageCount: z.number().int().nonnegative().optional(),
+            metadata: z.any().optional(),
+            status: z.enum(['pending', 'skipped_existing']).optional(),
             sourcePage: z.string().max(4096),
         }).strict()).max(200),
         done: z.boolean(),

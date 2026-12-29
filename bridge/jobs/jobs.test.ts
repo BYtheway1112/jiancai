@@ -1393,7 +1393,7 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
                 return r;
             },
             async reports(root: string, entries: Entry[]) {
-                if (path.basename(root) === 'out-rep' && failReportsOnce) {
+                if ((path.basename(root) === 'out-rep' || root.includes(`${path.sep}out-rep${path.sep}`)) && failReportsOnce) {
                     failReportsOnce = false;
                     throw new Error('disk_readonly_report_failure');
                 }
@@ -1547,8 +1547,9 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
             );
 
             // 11. Startup cleanup preserves arbitrary user `.part` files and rejects revoked output aliases on resume!
-            const userPart = path.join(outRep, '视频', '抖音', 'user_important.part');
-            const taskPart = path.join(outRep, '视频', '抖音', `.jiancai-${subRep.taskId}-0-aabbccddeeff.part`);
+            const repOutputDir = d.store.getTask(subRep.taskId)!.outputDir;
+            const userPart = path.join(repOutputDir, '视频', '抖音', 'user_important.part');
+            const taskPart = path.join(repOutputDir, '视频', '抖音', `.jiancai-${subRep.taskId}-0-aabbccddeeff.part`);
             await fsp.writeFile(userPart, 'keep-me');
             await fsp.writeFile(taskPart, 'orphan-task-part');
 
@@ -1751,7 +1752,7 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
             assert.equal(work1Sum.state, 'completed');
             assert.equal(downloadHitsByUrl.get('https://v3-web.douyinvod.com/work-1001.mp4'), 1);
 
-            // Agent C submits archive_excel with [existing 1001, brand-new 1003] -> 1001 skipped as duplicate_work, ONLY 1003 downloaded!
+            // Agent C submits archive_excel with [existing 1001, brand-new 1003] -> 1001 is reused from the persistent media cache, ONLY 1003 downloads!
             const mixedSub = await call('archive_excel', {
                 input: 'excel_mixed.xlsx',
                 output: 'excel_mixed',
@@ -1765,11 +1766,26 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
                 mixedSum = await call('get_task', { taskId: mixedSub.taskId, sinceRevision: mixedSum.revision, waitMs: 500 }, { home });
             }
             assert.equal(mixedSum.state, 'completed');
-            assert.equal(mixedSum.counts.skipped, 1);
+            assert.equal(mixedSum.counts.skipped, 0);
+            assert.equal(mixedSum.counts.reused, 1);
             assert.equal(mixedSum.counts.downloaded, 1);
-            assert.equal(d1.store.getItem(mixedSub.taskId, 0)!.entry.reason, 'duplicate_work');
+            assert.equal(d1.store.getItem(mixedSub.taskId, 0)!.entry.route, 'cache');
+            assert.equal(d1.store.getItem(mixedSub.taskId, 0)!.entry.reusedFromTaskId, a1.taskId);
             assert.equal(downloadHitsByUrl.get('https://v3-web.douyinvod.com/work-1001.mp4'), 1); // Still only 1 hit!
             assert.equal(downloadHitsByUrl.get('https://v3-web.douyinvod.com/work-1003.mp4'), 1);
+
+            // forceRedownload bypasses both the persistent cache and cross-task work-id reuse.
+            const forced = await call('download_video', {
+                url: 'https://www.douyin.com/video/7200000000000001001',
+                output: 'out_b',
+                forceRedownload: true,
+            }, { home });
+            let forcedSum = await call('get_task', { taskId: forced.taskId }, { home });
+            for (let i = 0; i < 20 && (forcedSum.state === 'queued' || forcedSum.state === 'running'); i++) {
+                forcedSum = await call('get_task', { taskId: forced.taskId, sinceRevision: forcedSum.revision, waitMs: 500 }, { home });
+            }
+            assert.equal(forcedSum.state, 'completed');
+            assert.equal(downloadHitsByUrl.get('https://v3-web.douyinvod.com/work-1001.mp4'), 2);
 
             // Agent A archives excel_single (work 1002); Agent B calls download_video for work 1002 -> returns Agent A's Excel task & existingItem!
             const excelSub = await call('archive_excel', {
@@ -1940,7 +1956,7 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
             const item0 = d1.store.getItem(cancelSub.taskId, 0)!;
             const item1 = d1.store.getItem(cancelSub.taskId, 1)!;
             assert.equal(item0.entry.status, 'downloaded');
-            assert.equal(await customArchive.reusable(outCancel, item0.entry), true);
+            assert.equal(await customArchive.reusable(d1.store.getTask(cancelSub.taskId)!.outputDir, item0.entry), true);
             assert.equal(item1.entry.status, 'pending');
             assert.equal(downloadHitsByUrl.get('https://v3-web.douyinvod.com/slow-item-2.mp4'), undefined);
 

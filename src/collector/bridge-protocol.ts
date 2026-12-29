@@ -1,4 +1,4 @@
-import type {Binding, Bound, CommentReadResult, DiscoverBinding, DiscoverReadResult, Failure, FromChrome, FromService, Platform, Resolve, TabTakenDetail} from '../../bridge/contracts';
+import type {Binding, Bound, CommentReadResult, DiscoverBinding, DiscoverReadResult, Failure, FromChrome, FromService, Platform, Resolve, TabTakenDetail, WorkMetadata} from '../../bridge/contracts';
 import {xhsVideoTracks, type XhsTrack} from './xhs-video';
 
 export function pageId(platform: Platform, page: string): string | undefined {
@@ -113,7 +113,7 @@ export function sanitizeDiagnostic(value: unknown, depth = 0): unknown {
 export type BridgePair = { port: number; secret: string };
 export type BridgeTab = { id?: number; windowId?: number; active: boolean; url?: string; pendingUrl?: string; status?: string };
 export type PageReadResult =
-    | { id: string; urls: string[]; title: string; author: string; duration?: number }
+    | { id: string; urls: string[]; title: string; author: string; duration?: number; mediaType?: 'video'|'image_gallery'|'unknown'; workMetadata?: WorkMetadata; imageUrls?: string[] }
     | { reason: Failure };
 type CommentRequest = Extract<FromService, {type: 'comments'}>;
 type DiscoverRequest = Extract<FromService, {type: 'discover'}>;
@@ -159,7 +159,7 @@ export interface BridgeEnv {
     };
     readPage(tabId: number, id: string): Promise<PageReadResult | undefined>;
     readComments?(tabId: number, id: string, page: string, limit: number, includeReplies: boolean): Promise<CommentReadResult | {reason: Failure} | undefined>;
-    readDiscover?(tabId: number, page: string, kind: DiscoverRequest['kind'], limit: number, since?: number, until?: number, keywords?: string[], contentType?: 'video'|'image'): Promise<DiscoverReadResult | undefined>;
+    readDiscover?(tabId: number, page: string, kind: DiscoverRequest['kind'], limit: number, since?: number, until?: number, afterWorkId?: string, beforeWorkId?: string, keyword?: string, excludeIds?: string[], keywords?: string[], contentType?: 'video'|'image'|'all'): Promise<DiscoverReadResult | undefined>;
     syncComments?(data: Extract<FromService, {type:'sync_comments'}>): Promise<Record<string, unknown>>;
     pollIntervalMs?: number;
     maxPollRounds?: number;
@@ -428,7 +428,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
                 }
                 if (this.request.type === 'discover') {
                     const result = env.readDiscover
-                        ? await env.readDiscover(this.tab, this.request.page, this.request.kind, this.request.limit, this.request.since, this.request.until, this.request.keywords, this.request.contentType).catch(() => undefined)
+                        ? await env.readDiscover(this.tab, this.request.page, this.request.kind, this.request.limit, this.request.since, this.request.until, this.request.afterWorkId, this.request.beforeWorkId, this.request.keyword, this.request.excludeIds, this.request.keywords, this.request.contentType).catch(() => undefined)
                         : undefined;
                     if (work !== this || this.disposed) return;
                     if (this.refreshVersion !== versionBefore) continue;
@@ -477,7 +477,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
                 if ('reason' in result) return this.fail(result.reason);
                 if (result.id !== this.id) return this.fail('id_conflict');
                 this.urls = result.urls.filter(u => u.length <= 4096 && mediaAllowed(this.request.platform, u)).slice(0, 8);
-                if (!this.urls.length) return this.fail('unsupported');
+                if (!this.urls.length && !result.workMetadata) return this.fail('unsupported');
                 this.resolved = true;
                 clearTimeout(this.timeout);
                 this.timeout = setTimeout(() => this.fail('blocked_download'), fetchTimeoutMs);
@@ -489,6 +489,9 @@ export function createBridgeRuntime(env: BridgeEnv) {
                     title: result.title.slice(0, 512),
                     author: result.author.slice(0, 256),
                     duration: result.duration,
+                    ...(result.mediaType ? {mediaType: result.mediaType} : {}),
+                    ...(result.workMetadata ? {workMetadata: result.workMetadata} : {}),
+                    ...(result.imageUrls ? {imageUrls: result.imageUrls} : {}),
                 });
                 return;
             }
@@ -791,6 +794,7 @@ export type PageReaderDeps = {
         id: string;
         fields: Record<string, unknown>;
         media: Array<{field: string; sources?: string[]}>;
+        metadata?: WorkMetadata;
     }>;
     stageDelaysMs?: number[];
     onDiagnostic?(info: Record<string, unknown>): void;
@@ -823,6 +827,8 @@ export async function readVideoStaged(platform: Platform, id: string, deps: Page
                         title: String(post.fields['视频描述'] || ''),
                         author: String(post.fields['达人昵称'] || ''),
                         duration: dyDuration(post.fields['视频时长']),
+                        mediaType: 'video',
+                        ...(post.metadata ? {workMetadata: post.metadata} : {}),
                     };
                 }
             } catch {

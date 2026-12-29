@@ -12,6 +12,8 @@ import {
     discoverArchiveManifestArgsSchema,
     syncCommentsFeishuArgsSchema,
     downloadVideoArgsSchema,
+    downloadMediaArgsSchema,
+    inspectWorkArgsSchema,
     extractCommentsArgsSchema,
     resumeCommentsArgsSchema,
     filterCommentsArgsSchema,
@@ -107,6 +109,20 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
     );
 
     register(
+        'download_media',
+        'Submit one supported Xiaohongshu or Douyin work for verified video or image-gallery download.',
+        {url: z.string().trim().min(1).max(4096), expectedId: z.string().trim().min(1).max(64).optional(), output: safeAliasSchema.optional(), mediaMode: z.enum(['auto', 'video', 'image']).optional(), convertWebpToPng: z.boolean().optional(), forceRedownload: z.boolean().optional(), allowSilent: z.boolean().optional(), agentId: safeActorSchema.optional(), owner: safeActorSchema.optional()},
+        downloadMediaArgsSchema,
+    );
+
+    register(
+        'inspect_work',
+        'Read complete sanitized native work metadata through the paired browser without downloading or writing files.',
+        {url: z.string().trim().min(1).max(4096), expectedId: z.string().trim().min(1).max(64).optional(), agentId: safeActorSchema.optional(), owner: safeActorSchema.optional()},
+        inspectWorkArgsSchema,
+    );
+
+    register(
         'archive_excel',
         'Preflight (dryRun) or submit an authorized .xlsx manifest for background verified video archiving.',
         {
@@ -115,6 +131,8 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
             rows: z.array(z.number().int().positive().max(1_000_000)).min(1).max(100_000).optional(),
             output: safeAliasSchema.optional(),
             dryRun: z.boolean().optional(),
+            forceRedownload: z.boolean().optional(),
+            allowSilent: z.boolean().optional(),
             agentId: safeActorSchema.optional(),
             owner: safeActorSchema.optional(),
         },
@@ -123,13 +141,15 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
 
     register(
         'archive_manifest',
-        'After explicit user confirmation, submit selected video entries from a local archive manifest to the resumable verified download queue. dryRun only preflights and never creates a task or downloads. Images are skipped and counted in skipped_non_video.',
+        'After explicit user confirmation, submit selected entries from a local archive manifest to the resumable verified download queue. dryRun only preflights and never creates a task or downloads.',
         {
             manifestId: z.string().trim().min(1).max(4096),
             indices: z.array(z.number().int().positive().max(1_000_000)).max(100_000).optional(),
             rows: z.array(z.number().int().positive().max(1_000_000)).max(100_000).optional(),
-            contentType: z.enum(['video', 'image']).optional(),
+            contentType: z.enum(['video', 'image', 'all']).optional(),
             dryRun: z.boolean().optional(),
+            forceRedownload: z.boolean().optional(),
+            allowSilent: z.boolean().optional(),
             output: safeAliasSchema.optional(),
             agentId: safeActorSchema.optional(),
             owner: safeActorSchema.optional(),
@@ -316,12 +336,18 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
         'Open an authorized creator homepage, Douyin collection or series page through the paired browser, paginate a bounded set of works, apply optional filters, and write a resumable manifest. Discovery never starts downloads.',
         {
             url: z.string().trim().min(1).max(4096),
+            fromWorkUrl: z.string().trim().min(1).max(4096).optional(),
+            scope: z.enum(['creator', 'collection']).optional(),
             kind: z.enum(['creator', 'collection', 'series', 'mixed']).optional(),
             limit: z.number().int().positive().max(5000).optional(),
             since: z.number().int().nonnegative().optional(),
             until: z.number().int().nonnegative().optional(),
+            afterWorkId: z.string().trim().min(1).max(64).optional(),
+            beforeWorkId: z.string().trim().min(1).max(64).optional(),
+            keyword: z.string().trim().min(1).max(128).optional(),
+            excludeIds: z.array(z.string().trim().min(1).max(128)).max(5000).optional(),
             keywords: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
-            contentType: z.enum(['video', 'image']).optional(),
+            contentType: z.enum(['video', 'image', 'all']).optional(),
             output: safeAliasSchema.optional(),
             agentId: safeActorSchema.optional(),
             owner: safeActorSchema.optional(),

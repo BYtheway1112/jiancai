@@ -12,6 +12,16 @@ import {
 import { ensureSafeRoot, reusable } from './storage.js';
 import { sanitizedPageUrl } from './url.js';
 
+function stripTransientUrl(value: string | null | undefined): string | null {
+    if (!value) return null;
+    try {
+        const u = new URL(value);
+        u.search = '';
+        u.hash = '';
+        return u.toString();
+    } catch { return null; }
+}
+
 export const MANIFEST_FILE = 'manifest.jsonl';
 export const INDEX_XLSX_FILE = '归档索引.xlsx';
 export const INDEX_CSV_FILE = '归档索引.csv';
@@ -41,7 +51,31 @@ export function sanitizeEntryForPersist(entry: Entry): Entry {
     if (entry.advice !== undefined) clean.advice = redactSecrets(entry.advice);
     if (entry.relativePath !== undefined) clean.relativePath = entry.relativePath;
     if (entry.media !== undefined) clean.media = { ...entry.media };
+    if (entry.metadata !== undefined) {
+        const m = entry.metadata;
+        clean.metadata = {
+            ...m,
+            canonicalUrl: stripTransientUrl(m.canonicalUrl) || sanitizedPageUrl(m.platform, m.id),
+            title: redactSecrets(m.title),
+            desc: redactSecrets(m.desc),
+            hashtags: m.hashtags.map(tag => redactSecrets(tag)),
+            author: {
+                name: redactSecrets(m.author.name),
+                id: m.author.id,
+                ...(m.author.secUid ? {secUid: redactSecrets(m.author.secUid)} : {}),
+                profileUrl: stripTransientUrl(m.author.profileUrl),
+            },
+            collection: m.collection ? {
+                ...m.collection,
+                title: m.collection.title ? redactSecrets(m.collection.title) : null,
+                url: stripTransientUrl(m.collection.url) ?? undefined,
+            } : null,
+        };
+    }
+    if (entry.audioStatus !== undefined) clean.audioStatus = entry.audioStatus;
     if (entry.route !== undefined) clean.route = entry.route;
+    if (entry.reusedFromTaskId !== undefined) clean.reusedFromTaskId = redactSecrets(entry.reusedFromTaskId);
+    if (entry.reusedFromPath !== undefined) clean.reusedFromPath = entry.reusedFromPath;
     if (entry.rounds !== undefined) clean.rounds = entry.rounds;
     return clean;
 }
@@ -286,6 +320,12 @@ const INDEX_HEADERS = [
     '文件链接',
     '原因',
     '建议',
+    '规范作品页',
+    '正文',
+    '话题',
+    '发布时间',
+    '作者主页',
+    '合集',
 ];
 
 const FAILURE_HEADERS = [
@@ -300,6 +340,11 @@ const FAILURE_HEADERS = [
     '失败原因',
     '去敏作品页',
     '建议',
+    '正文',
+    '话题',
+    '发布时间',
+    '作者主页',
+    '合集',
 ];
 
 export type SummaryCounts = {
@@ -376,6 +421,12 @@ function buildIndexRowValues(entry: Entry, idx: number): string[] {
         entry.relativePath ? '打开文件' : '',
         neutralizeFormula(redactSecrets(entry.reason || entry.error || '')),
         neutralizeFormula(redactSecrets(entry.advice || '')),
+        entry.metadata?.canonicalUrl || '',
+        neutralizeFormula(redactSecrets(entry.metadata?.desc || '')),
+        entry.metadata?.hashtags?.join('、') || '',
+        entry.metadata?.publishedAtIso || '',
+        entry.metadata?.author.profileUrl || '',
+        entry.metadata?.collection?.title || '',
     ];
 }
 
@@ -513,6 +564,11 @@ export async function reports(
             redactSecrets(e.reason || e.error || ''),
             e.reason === 'id_conflict' ? '' : sanitizedPageUrl(e.platform,e.id),
             redactSecrets(e.advice || ''),
+            redactSecrets(e.metadata?.desc || ''),
+            e.metadata?.hashtags?.join('、') || '',
+            e.metadata?.publishedAtIso || '',
+            e.metadata?.author.profileUrl || '',
+            e.metadata?.collection?.title || '',
         ];
         failureLines.push(row.map(csvCell).join(','));
     }

@@ -19,6 +19,7 @@ import {
     reusable,
     tools,
     verify,
+    verifyImage,
 } from './index.js';
 import { reports as reportsWithOpts, summarizeEntries } from './reports.js';
 
@@ -73,6 +74,35 @@ test('archive named exports satisfy Archive interface without side effects', () 
     assert.equal(typeof archive.history, 'function');
     assert.equal(typeof archive.append, 'function');
     assert.equal(typeof archive.reports, 'function');
+});
+
+test('v0.9.0 image verification rejects HTML, records dimensions, and converts WebP to real PNG', async () => {
+    await withTempDir(async (dir) => {
+        const png = path.join(dir, 'real.png');
+        const webp = path.join(dir, 'fake.jpg');
+        const html = path.join(dir, 'broken.jpg');
+        await execFileAsync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=32x24', '-frames:v', '1', png], {timeout: 30_000});
+        // Keep the WebP fixture independent of the host FFmpeg encoder list.
+        // This is a valid 32x24 lossless WebP generated once with Pillow.
+        await writeFile(webp, Buffer.from('UklGRhwAAABXRUJQVlA4TA8AAAAvH8AFAAcQ0f/+ByKi/wEA', 'base64'));
+        await writeFile(html, '<!doctype html><html>challenge</html>');
+
+        const real = await verifyImage(png, {inputs: [], outputs: {}, ffmpeg: 'ffmpeg', ffprobe: 'ffprobe'});
+        assert.equal(real.realFormat, 'png');
+        assert.equal(real.width, 32);
+        assert.equal(real.height, 24);
+        assert.match(real.sha256, /^[a-f0-9]{64}$/);
+
+        const converted = await verifyImage(webp, {inputs: [], outputs: {}, ffmpeg: 'ffmpeg', ffprobe: 'ffprobe'}, true);
+        assert.equal(converted.sourceFormat, 'webp');
+        assert.equal(converted.realFormat, 'png');
+        assert.equal(converted.convertedFromWebp, true);
+        assert.equal(converted.width, 32);
+        assert.equal(converted.height, 24);
+        assert.deepEqual((await readFile(webp)).subarray(0, 8), Buffer.from([137,80,78,71,13,10,26,10]));
+
+        await assert.rejects(() => verifyImage(html, {inputs: [], outputs: {}, ffmpeg: 'ffmpeg', ffprobe: 'ffprobe'}), /invalid_image/);
+    });
 });
 
 test('readRows parses synthetic xlsx with reordered headers, hyperlinks, long ID recovery, id_conflict, and excludes 图文', async () => {

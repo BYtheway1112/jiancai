@@ -445,7 +445,7 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
         );
     });
 
-    it('exposes the 24 MCP tools, validates schemas (including P1/P2 archive tools), and closing MCP adapter does NOT kill daemon', async () => {
+    it('exposes the 26 MCP tools, validates schemas (including v0.9.0 archive tools), and closing MCP adapter does NOT kill daemon', async () => {
         const mcpServer = createMcpServer((method, args) => call(method, args, { home: homeDir }));
         const client = new Client({ name: 'test-agent', version: '1.0.0' });
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -463,6 +463,7 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
             'cancel_task',
             'create_archive_manifest',
             'discover_archive_manifest',
+            'download_media',
             'download_video',
             'export_obsidian',
             'extract_comments',
@@ -471,6 +472,7 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
             'get_report',
             'get_task',
             'inspect_comment_links',
+            'inspect_work',
             'jiancai_status',
             'list_archive_rules',
             'list_tasks',

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
+import fsp from 'node:fs/promises';
 import { promisify } from 'node:util';
 import type { Config, Media, Row } from '../contracts/index.js';
 
@@ -370,4 +371,62 @@ export async function verify(part: string, row: Row, config: Config): Promise<Me
         ...(audioStream?.codec_name ? { audioCodec: audioStream.codec_name } : {}),
         ext,
     };
+}
+
+export async function verifyImage(part: string, config: Config, convertWebpToPng = true): Promise<Media> {
+    const st = await lstat(part).catch(() => undefined);
+    if (!st || st.isSymbolicLink() || !st.isFile() || st.size <= 0) throw new Error('invalid_image');
+    const fh = await open(part, 'r');
+    const head = Buffer.alloc(32);
+    const {bytesRead} = await fh.read(head, 0, head.length, 0);
+    await fh.close();
+    const b = head.subarray(0, bytesRead);
+    let sourceFormat: string | undefined;
+    if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) sourceFormat = 'png';
+    else if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) sourceFormat = 'jpeg';
+    else if (b.length >= 12 && b.subarray(0,4).toString('ascii') === 'RIFF' && b.subarray(8,12).toString('ascii') === 'WEBP') sourceFormat = 'webp';
+    else if (b.length >= 6 && (b.subarray(0,6).toString('ascii') === 'GIF87a' || b.subarray(0,6).toString('ascii') === 'GIF89a')) sourceFormat = 'gif';
+    else if (b.length >= 12 && b.subarray(4,8).toString('ascii') === 'ftyp' && /avif|avis/.test(b.subarray(8,16).toString('ascii'))) sourceFormat = 'avif';
+    if (!sourceFormat) throw new Error('invalid_image');
+    let convertedFromWebp = false;
+    if (sourceFormat === 'webp' && convertWebpToPng) {
+        const ffmpegBin = config.ffmpeg || 'ffmpeg';
+        const tmp = `${part}.png-${process.pid}-${Date.now()}`;
+        try {
+            await execFileAsync(ffmpegBin, ['-nostdin', '-y', '-v', 'error', '-i', part, '-frames:v', '1', '-c:v', 'png', '-f', 'image2', tmp], {timeout: DECODE_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024});
+            await fsp.rename(tmp, part);
+            convertedFromWebp = true;
+        } catch {
+            await fsp.unlink(tmp).catch(() => {});
+            throw new Error('image_convert_failed');
+        }
+    }
+    const realHead = Buffer.alloc(16);
+    const realHandle = await open(part, 'r');
+    const realRead = await realHandle.read(realHead, 0, realHead.length, 0);
+    await realHandle.close();
+    const real = realHead.subarray(0, realRead.bytesRead);
+    const realFormat = real.length >= 8 && real.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))
+        ? 'png' : real.length >= 3 && real[0] === 0xff && real[1] === 0xd8 && real[2] === 0xff
+            ? 'jpeg' : real.length >= 12 && real.subarray(0,4).toString('ascii') === 'RIFF' && real.subarray(8,12).toString('ascii') === 'WEBP'
+                ? 'webp' : real.length >= 6 && /^(GIF87a|GIF89a)$/.test(real.subarray(0,6).toString('ascii'))
+                    ? 'gif' : real.length >= 12 && real.subarray(4,8).toString('ascii') === 'ftyp' && /avif|avis/.test(real.subarray(8,16).toString('ascii')) ? 'avif' : undefined;
+    if (!realFormat || (convertedFromWebp && realFormat !== 'png')) throw new Error('invalid_image');
+    const ffprobeBin = config.ffprobe || 'ffprobe';
+    const ffmpegBin = config.ffmpeg || 'ffmpeg';
+    let width = 0;
+    let height = 0;
+    try {
+        const {stdout} = await execFileAsync(ffprobeBin, ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'json', part], {timeout: PROBE_TIMEOUT_MS, maxBuffer: 1024 * 1024});
+        const stream = (JSON.parse(stdout) as {streams?: Array<{width?: number;height?: number}>}).streams?.[0];
+        width = Number(stream?.width || 0);
+        height = Number(stream?.height || 0);
+        if (!(width > 0 && height > 0)) throw new Error('invalid_image_dimensions');
+        await execFileAsync(ffmpegBin, ['-nostdin', '-v', 'error', '-xerror', '-i', part, '-frames:v', '1', '-f', 'null', '-'], {timeout: DECODE_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024});
+    } catch {
+        throw new Error('image_decode_failed');
+    }
+    const finalStat = await lstat(part);
+    const sha256 = await sha256File(part);
+    return {bytes: finalStat.size, sha256, duration: 0, width, height, videoCodec: '', ext: realFormat === 'jpeg' ? 'jpg' : realFormat, sourceFormat, realFormat, ...(convertedFromWebp ? {convertedFromWebp: true} : {})};
 }

@@ -15,6 +15,8 @@ import {
 } from '../service/security.js';
 import { ChromeBridgeServer, ChromeRequestError } from '../service/ws.js';
 import { downloadDirectToPart, resolveShortLink, type FetchFn } from './network.js';
+import { verifyImage } from '../archive/media.js';
+import { commitImage } from '../archive/storage.js';
 import {
     BROWSER_RESOURCE,
     defaultAdviceForReason,
@@ -30,6 +32,8 @@ import {
 export type TransientRowSource = {
     page?: string;
     direct?: string;
+    mediaUrls?: string[];
+    mediaType?: 'video'|'image_gallery';
 };
 
 export type SchedulerOptions = {
@@ -113,8 +117,8 @@ export class JobScheduler extends EventEmitter {
     setTransientSources(taskId: string, rows: Row[]): void {
         const map = new Map<number, TransientRowSource>();
         rows.forEach((r, idx) => {
-            if (r.page || r.direct) {
-                map.set(idx, { ...(r.page ? { page: r.page } : {}), ...(r.direct ? { direct: r.direct } : {}) });
+            if (r.page || r.direct || r.mediaUrls?.length) {
+                map.set(idx, { ...(r.page ? { page: r.page } : {}), ...(r.direct ? { direct: r.direct } : {}), ...(r.mediaUrls?.length ? {mediaUrls: r.mediaUrls} : {}), ...(r.mediaType ? {mediaType: r.mediaType} : {}) });
             }
         });
         this.transientSources.set(taskId, map);
@@ -689,13 +693,32 @@ export class JobScheduler extends EventEmitter {
         this.options.store.updateTaskState(taskId, 'running', { bumpRevision: true, platformStates });
         this.notifyRevision(taskId);
 
-        // Load history candidates ONLY if outputDir already exists (guarding against archive.history creating dirs).
+        // Load the new isolated batch directory plus legacy alias-root history.
+        // v0.9.0 writes every new batch below a dedicated directory, while old
+        // releases may still have manifest/report files directly under the alias.
         let historyEntries: Entry[] = [];
-        if (await isExistingDir(task.outputDir)) {
+        const historyRoots = new Set<string>([task.outputDir]);
+        if (isBatchTaskKind(task.kind)) {
+            const legacyRoot = config.outputs[task.outputAlias];
+            if (legacyRoot) historyRoots.add(path.resolve(legacyRoot));
+            for (const prior of this.options.store.listTasksByOutputAlias(task.outputAlias)) {
+                if (isBatchTaskKind(prior.kind)) historyRoots.add(prior.outputDir);
+            }
+        }
+        for (const root of historyRoots) {
+            if (!(await isExistingDir(root))) continue;
             try {
-                historyEntries = await archive.history(task.outputDir);
+                const loaded = await archive.history(root);
+                for (const entry of loaded) {
+                    if (root !== task.outputDir && entry.relativePath) {
+                        const internal = entry as Entry & {__sourceRoot?: string; __sourceRelativePath?: string};
+                        internal.__sourceRoot = root;
+                        internal.__sourceRelativePath = entry.relativePath;
+                    }
+                    historyEntries.push(entry);
+                }
             } catch {
-                historyEntries = [];
+                // A malformed historical report must not block the current task.
             }
         }
         // Only index historical candidates with a real work ID (NEVER cross-workbook sheet:row!).
@@ -842,9 +865,15 @@ export class JobScheduler extends EventEmitter {
         config: Config,
     ): Promise<boolean> {
         if (!cand.relativePath || !cand.media?.sha256) return false;
-        if (!(await archive.reusable(outputDir, cand))) return false;
+        const internal = cand as Entry & {__sourceRoot?: string; __sourceRelativePath?: string};
+        const sourceRoot = internal.__sourceRoot || outputDir;
+        const sourceRelativePath = internal.__sourceRelativePath || cand.relativePath;
+        const sourceCandidate = sourceRoot === outputDir
+            ? cand
+            : {...cand, relativePath: sourceRelativePath};
+        if (!(await archive.reusable(sourceRoot, sourceCandidate))) return false;
 
-        const fullPath = path.resolve(outputDir, cand.relativePath);
+        const fullPath = path.resolve(sourceRoot, sourceRelativePath);
         const cacheKey = JSON.stringify([fullPath,cand.media.sha256,rowForVerify.duration,rowForVerify.hasAudio]);
         const cached = this.verifiedHistoryCache.get(cacheKey);
         if (cached) { cand.media = cached; return true; }
@@ -893,12 +922,40 @@ export class JobScheduler extends EventEmitter {
             author: entry.author,
             ...(entry.duration !== undefined ? { duration: entry.duration } : {}),
             ...(entry.hasAudio !== undefined ? { hasAudio: entry.hasAudio } : {}),
+            ...(entry.mediaType ? {mediaType: entry.mediaType} : {}),
+            ...(entry.mediaUrls ? {mediaUrls: entry.mediaUrls} : {}),
             ...(pageUrl ? { page: pageUrl } : {}),
             ...(directUrl ? { direct: directUrl } : {}),
         };
+        if (task.allowSilent) rowForArchive.hasAudio = false;
+        const mediaUrls = source?.mediaUrls || rowForArchive.mediaUrls;
+
+        // Global verified cache is checked before task-local history. The cache is
+        // invalidated on any missing, size-mismatched, or hash-mismatched source.
+        if (!task.forceRedownload && isReusableWorkKey(entry) && (task.kind === 'archive_manifest' || task.kind === 'archive_excel' || task.kind === 'download_media' || task.kind === 'download_video')) {
+            const cached = this.options.store.getMediaCache(entry.key);
+            if (cached && (task.allowSilent || cached.audioStatus !== 'silent_allowed')) {
+                try {
+                    const st = await fsp.lstat(cached.filePath);
+                    const hash = st.isFile() && st.size === cached.bytes ? await sha256File(cached.filePath) : '';
+                    if (st.isFile() && st.size === cached.bytes && hash.toLowerCase() === cached.sha256.toLowerCase()) {
+                        const rel = cached.relativePath;
+                        const target = path.join(task.outputDir, rel);
+                        await fsp.mkdir(path.dirname(target), {recursive: true});
+                        await fsp.copyFile(cached.filePath, target, constants.COPYFILE_FICLONE).catch(async () => { await fsp.copyFile(cached.filePath, target); });
+                        const reused: Entry = {...entry, relativePath: rel, media: cached.media, metadata: cached.metadata, audioStatus: cached.audioStatus, status: 'reused', route: 'cache', ...(cached.sourceTaskId ? {reusedFromTaskId: cached.sourceTaskId} : {}), reusedFromPath: cached.filePath};
+                        this.options.store.updateItem(taskId, item.idx, {status: 'reused', relativePath: rel, media: cached.media, metadata: cached.metadata ?? null, audioStatus: cached.audioStatus ?? null, route: 'cache', reusedFromTaskId: cached.sourceTaskId ?? null, reusedFromPath: cached.filePath, reason: null, stage: null, advice: null});
+                        const updated = this.options.store.getItem(taskId, item.idx);
+                        if (updated) await archive.append(task.outputDir, updated.entry);
+                        return;
+                    }
+                    this.options.store.deleteMediaCache(entry.key);
+                } catch { this.options.store.deleteMediaCache(entry.key); }
+            }
+        }
 
         // 1. Check in-batch verified reuse by ID-bearing work key (NEVER by sheet:row!)
-        if (isReusableWorkKey(entry)) {
+        if (!task.forceRedownload && isReusableWorkKey(entry)) {
             const batchReuse = batchByKey.get(entry.key);
             if (batchReuse && batchReuse.relativePath && batchReuse.media) {
                 if (await archive.reusable(task.outputDir, batchReuse)) {
@@ -910,7 +967,7 @@ export class JobScheduler extends EventEmitter {
         }
 
         // 2. Check historical verified reuse ONLY for ID-bearing work keys, with media verify on first reuse!
-        if (isReusableWorkKey(entry)) {
+        if (!task.forceRedownload && isReusableWorkKey(entry)) {
             const histCandidates = historyByKey.get(entry.key) ?? [];
             for (const cand of histCandidates) {
                 if (await this.verifyHistoricalCandidate(task.outputDir, cand, rowForArchive, archive, config)) {
@@ -923,7 +980,7 @@ export class JobScheduler extends EventEmitter {
         }
 
         // 2.5 Cross-task idempotency by (platform, work_id): never duplicate-download work already active or archived in another task
-        if (await this.skipIfCrossTaskDuplicate(taskId, item.idx, rowForArchive, task.outputDir, archive)) {
+        if (!task.forceRedownload && await this.skipIfCrossTaskDuplicate(taskId, item.idx, rowForArchive, task.outputDir, archive)) {
             return;
         }
 
@@ -935,6 +992,77 @@ export class JobScheduler extends EventEmitter {
                 advice: defaultAdviceForReason('need_source'),
             });
             return;
+        }
+
+        if (rowForArchive.mediaType === 'image_gallery' || source?.mediaType === 'image_gallery') {
+            const urls = mediaUrls || [];
+            if (!urls.length) {
+                this.options.store.updateItem(taskId, item.idx, {status: 'failed', reason: 'need_source', stage: 'resolve', advice: defaultAdviceForReason('need_source')});
+                return;
+            }
+            try {
+                let first: {relativePath: string; media: Media} | undefined;
+                const failedImages: number[] = [];
+                for (let imageIndex = 0; imageIndex < urls.length; imageIndex += 1) {
+                    const imageKey = `${entry.key}:image-${imageIndex + 1}`;
+                    const cached = !task.forceRedownload ? this.options.store.getMediaCache(imageKey) : undefined;
+                    if (cached && (!task.allowSilent || cached.audioStatus !== 'silent_allowed')) {
+                        try {
+                            const cachedStat = await fsp.lstat(cached.filePath);
+                            const cachedHash = cachedStat.isFile() && cachedStat.size === cached.bytes ? await sha256File(cached.filePath) : '';
+                            if (cachedStat.isFile() && cachedStat.size === cached.bytes && cachedHash.toLowerCase() === cached.sha256.toLowerCase()) {
+                                const relativePath = cached.relativePath;
+                                const target = path.join(task.outputDir, relativePath);
+                                await fsp.mkdir(path.dirname(target), {recursive: true});
+                                if (path.resolve(cached.filePath) !== path.resolve(target)) {
+                                    await fsp.copyFile(cached.filePath, target, constants.COPYFILE_FICLONE).catch(async () => { await fsp.copyFile(cached.filePath, target); });
+                                }
+                                const imageEntry: Entry = {...entry, key: imageKey, row: entry.row, relativePath, media: cached.media, status: 'reused', route: 'cache', metadata: cached.metadata};
+                                await archive.append(task.outputDir, imageEntry);
+                                if (!first) first = {relativePath, media: cached.media};
+                                continue;
+                            }
+                            this.options.store.deleteMediaCache(imageKey);
+                        } catch {
+                            this.options.store.deleteMediaCache(imageKey);
+                        }
+                    }
+                    const imageUrl = urls[imageIndex];
+                    try {
+                        const platformDir = await archive.directory(task.outputDir, entry.platform);
+                        const partPath = path.join(platformDir, `.jiancai-${taskId}-${item.idx}-${imageIndex}-${crypto.randomBytes(6).toString('hex')}.part`);
+                        const response = await (this.options.fetchFn || globalThis.fetch)(imageUrl, {redirect: 'error', cache: 'no-store'});
+                        if (!response.ok || !response.body) throw new Error('image_download_failed');
+                        await fsp.writeFile(partPath, Buffer.from(await response.arrayBuffer()), {flag: 'wx', mode: 0o600});
+                        const media = await verifyImage(partPath, config, task.convertWebpToPng !== false);
+                        const relativePath = await commitImage(task.outputDir, partPath, rowForArchive, media, imageIndex + 1);
+                        if (!first) first = {relativePath, media};
+                        const imageEntry: Entry = {...entry, key: imageKey, row: entry.row, relativePath, media, status: 'downloaded', route: 'refresh', metadata: rowForArchive.metadata};
+                        await archive.append(task.outputDir, imageEntry);
+                        this.options.store.upsertMediaCache({workKey: imageKey, filePath: path.join(task.outputDir, relativePath), relativePath, bytes: media.bytes, sha256: media.sha256, media, metadata: rowForArchive.metadata, sourceTaskId: taskId});
+                    } catch {
+                        failedImages.push(imageIndex + 1);
+                    }
+                }
+                if (!first) throw new Error('image_download_failed');
+                this.options.store.updateItem(taskId, item.idx, {
+                    status: failedImages.length ? 'failed' : 'downloaded',
+                    relativePath: first.relativePath,
+                    media: first.media,
+                    metadata: rowForArchive.metadata ?? null,
+                    route: failedImages.length ? 'refresh' : 'refresh',
+                    reason: failedImages.length ? 'blocked_download' : null,
+                    reasonDetail: failedImages.length ? `image_failed:${failedImages.join(',')}` : null,
+                    stage: failedImages.length ? 'download' : null,
+                    advice: failedImages.length ? defaultAdviceForReason('blocked_download') : null,
+                });
+                const updated = this.options.store.getItem(taskId, item.idx);
+                if (updated) await archive.append(task.outputDir, updated.entry);
+                return;
+            } catch {
+                this.options.store.updateItem(taskId, item.idx, {status: 'failed', reason: 'blocked_download', stage: 'download', advice: defaultAdviceForReason('blocked_download')});
+                return;
+            }
         }
 
         // Track already-expired / failed URLs in memory per item across retries & offline wakes (never persisted to DB)
@@ -1146,14 +1274,67 @@ export class JobScheduler extends EventEmitter {
                         if (resolved.duration !== undefined && rowForArchive.duration === undefined) {
                             rowForArchive.duration = resolved.duration;
                         }
+                        if (resolved.mediaType) rowForArchive.mediaType = resolved.mediaType === 'image_gallery' ? 'image_gallery' : 'video';
+                        if (resolved.workMetadata) rowForArchive.metadata = resolved.workMetadata;
+                        if (resolved.imageUrls?.length) rowForArchive.mediaUrls = resolved.imageUrls;
                         this.options.store.updateItem(taskId, item.idx, {
                             ...(rowForArchive.id ? { id: rowForArchive.id, key: rowForArchive.key } : {}),
                             title: rowForArchive.title,
                             author: rowForArchive.author,
                             ...(rowForArchive.duration !== undefined ? { duration: rowForArchive.duration } : {}),
+                            ...(rowForArchive.metadata ? { metadata: rowForArchive.metadata } : {}),
                         });
                         if (newlyResolvedId && await this.skipIfCrossTaskDuplicate(taskId, item.idx, rowForArchive, task.outputDir, archive)) {
                             return { kind: 'duplicate_work' as const };
+                        }
+
+                        if (resolved.mediaType === 'image_gallery') {
+                            const urls = resolved.imageUrls || [];
+                            if (!urls.length) return {kind: 'round_failed' as const};
+                            try {
+                                let first: {relativePath: string; media: Media} | undefined;
+                                const failedImages: number[] = [];
+                                for (let imageIndex = 0; imageIndex < urls.length; imageIndex += 1) {
+                                    const imageKey = `${entry.key}:image-${imageIndex + 1}`;
+                                    const cached = !task.forceRedownload ? this.options.store.getMediaCache(imageKey) : undefined;
+                                    if (cached) {
+                                        try {
+                                            const cachedStat = await fsp.lstat(cached.filePath);
+                                            const cachedHash = cachedStat.isFile() && cachedStat.size === cached.bytes ? await sha256File(cached.filePath) : '';
+                                            if (cachedStat.isFile() && cachedStat.size === cached.bytes && cachedHash.toLowerCase() === cached.sha256.toLowerCase()) {
+                                                const target = path.join(task.outputDir, cached.relativePath);
+                                                await fsp.mkdir(path.dirname(target), {recursive: true});
+                                                if (path.resolve(cached.filePath) !== path.resolve(target)) await fsp.copyFile(cached.filePath, target, constants.COPYFILE_FICLONE).catch(async () => { await fsp.copyFile(cached.filePath, target); });
+                                                const imageEntry: Entry = {...entry, key: imageKey, relativePath: cached.relativePath, media: cached.media, status: 'reused', route: 'cache', metadata: cached.metadata};
+                                                await archive.append(task.outputDir, imageEntry);
+                                                if (!first) first = {relativePath: cached.relativePath, media: cached.media};
+                                                continue;
+                                            }
+                                            this.options.store.deleteMediaCache(imageKey);
+                                        } catch { this.options.store.deleteMediaCache(imageKey); }
+                                    }
+                                    try {
+                                        const imageDir = await archive.directory(task.outputDir, entry.platform);
+                                        const partPath = path.join(imageDir, `.jiancai-${taskId}-${item.idx}-${imageIndex}-${crypto.randomBytes(6).toString('hex')}.part`);
+                                        const response = await (this.options.fetchFn || globalThis.fetch)(urls[imageIndex], {redirect: 'error', cache: 'no-store'});
+                                        if (!response.ok || !response.body) throw new Error('image_download_failed');
+                                        await fsp.writeFile(partPath, Buffer.from(await response.arrayBuffer()), {flag: 'wx', mode: 0o600});
+                                        const media = await verifyImage(partPath, config, task.convertWebpToPng !== false);
+                                        const relativePath = await commitImage(task.outputDir, partPath, rowForArchive, media, imageIndex + 1);
+                                        if (!first) first = {relativePath, media};
+                                        const imageEntry: Entry = {...entry, key: imageKey, relativePath, media, status: 'downloaded', route: 'refresh', metadata: resolved.workMetadata};
+                                        await archive.append(task.outputDir, imageEntry);
+                                        this.options.store.upsertMediaCache({workKey: imageKey, filePath: path.join(task.outputDir, relativePath), relativePath, bytes: media.bytes, sha256: media.sha256, media, metadata: resolved.workMetadata, sourceTaskId: taskId});
+                                    } catch { failedImages.push(imageIndex + 1); }
+                                }
+                                if (!first) throw new Error('image_download_failed');
+                                this.options.store.updateItem(taskId, item.idx, {status: failedImages.length ? 'failed' : 'downloaded', relativePath: first.relativePath, media: first.media, route: 'refresh', metadata: resolved.workMetadata, reason: failedImages.length ? 'blocked_download' : null, reasonDetail: failedImages.length ? `image_failed:${failedImages.join(',')}` : null, stage: failedImages.length ? 'download' : null, advice: failedImages.length ? defaultAdviceForReason('blocked_download') : null});
+                                const updated = this.options.store.getItem(taskId, item.idx);
+                                if (updated) await archive.append(task.outputDir, updated.entry);
+                                return {kind: 'committed' as const};
+                            } catch {
+                                return {kind: 'round_failed' as const};
+                            }
                         }
 
                         const cleanCandidates: Array<{ index: number; url: string }> = [];
@@ -1500,6 +1681,8 @@ export class JobScheduler extends EventEmitter {
             status: 'downloaded',
             relativePath,
             media,
+            metadata: row.metadata ?? null,
+            audioStatus: media.audioCodec ? 'verified' : 'silent_allowed',
             route,
             reason: null,
             stage: null,
@@ -1511,6 +1694,19 @@ export class JobScheduler extends EventEmitter {
         if (updated) {
             if (isReusableWorkKey(row)) batchByKey.set(row.key, updated.entry);
             batchBySha.set(media.sha256, updated.entry);
+            if (isReusableWorkKey(row)) {
+                this.options.store.upsertMediaCache({
+                    workKey: row.key,
+                    filePath: path.join(task.outputDir, relativePath),
+                    relativePath,
+                    bytes: media.bytes,
+                    sha256: media.sha256,
+                    media,
+                    metadata: row.metadata,
+                    audioStatus: media.audioCodec ? 'verified' : 'silent_allowed',
+                    sourceTaskId: taskId,
+                });
+            }
             await archive.append(task.outputDir, updated.entry);
         }
 
@@ -1531,6 +1727,22 @@ export class JobScheduler extends EventEmitter {
             if (st === 'downloaded' || st === 'reused') {
                 if (!(await archive.reusable(cand.task.outputDir, cand.item.entry))) {
                     continue;
+                }
+            }
+            const currentTask = this.options.store.getTask(taskId);
+            if ((currentTask?.kind === 'archive_manifest' || currentTask?.kind === 'download_media') && (st === 'downloaded' || st === 'reused') && cand.item.entry.relativePath) {
+                const sourcePath = path.join(cand.task.outputDir, cand.item.entry.relativePath);
+                const targetPath = path.join(outputDir, cand.item.entry.relativePath);
+                try {
+                    await fsp.mkdir(path.dirname(targetPath), {recursive: true});
+                    await fsp.copyFile(sourcePath, targetPath, constants.COPYFILE_FICLONE);
+                    const cloned: Entry = {...cand.item.entry, relativePath: cand.item.entry.relativePath, route: 'cache', status: 'reused', reusedFromTaskId: cand.task.taskId, reusedFromPath: sourcePath};
+                    this.options.store.updateItem(taskId, idx, {status: 'reused', relativePath: cloned.relativePath, media: cloned.media, route: 'cache', reusedFromTaskId: cand.task.taskId, reusedFromPath: sourcePath, reason: null, stage: null, advice: null});
+                    const updated = this.options.store.getItem(taskId, idx);
+                    if (updated) await archive.append(outputDir, updated.entry);
+                    return true;
+                } catch {
+                    // Fall through to a safe skip when cloning cannot be completed.
                 }
             }
             this.options.store.updateItem(taskId, idx, {
@@ -1556,11 +1768,22 @@ export class JobScheduler extends EventEmitter {
         outputDir: string,
         archive: Archive,
     ): Promise<void> {
+        const internal = sourceEntry as Entry & {__sourceRoot?: string; __sourceRelativePath?: string};
+        if (internal.__sourceRoot && internal.__sourceRoot !== outputDir && sourceEntry.relativePath) {
+            const sourcePath = path.resolve(internal.__sourceRoot, internal.__sourceRelativePath || sourceEntry.relativePath);
+            const targetPath = path.resolve(outputDir, sourceEntry.relativePath);
+            await fsp.mkdir(path.dirname(targetPath), {recursive: true});
+            await fsp.copyFile(sourcePath, targetPath, constants.COPYFILE_FICLONE).catch(async () => { await fsp.copyFile(sourcePath, targetPath); });
+        }
+        const sourcePath = internal.__sourceRoot
+            ? path.resolve(internal.__sourceRoot, internal.__sourceRelativePath || sourceEntry.relativePath || '')
+            : sourceEntry.relativePath ? path.resolve(outputDir, sourceEntry.relativePath) : undefined;
         this.options.store.updateItem(taskId, idx, {
             status: 'reused',
             relativePath: sourceEntry.relativePath ?? null,
             media: sourceEntry.media ?? null,
             route: 'reuse',
+            reusedFromPath: sourcePath ?? null,
             reason: null,
             stage: null,
             advice: null,

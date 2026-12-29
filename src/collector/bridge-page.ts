@@ -391,14 +391,17 @@ function discoverText(post: any): string {
         .filter(Boolean).join(' ');
 }
 
-async function discoverPosts(platform: Platform, data: {page: string; kind: 'creator'|'collection'|'series'|'mixed'; limit: number; since?: number; until?: number; keywords?: string[]; contentType?: 'video'|'image'}): Promise<DiscoverReadResult> {
+async function discoverPosts(platform: Platform, data: {page: string; kind: 'creator'|'collection'|'series'|'mixed'; limit: number; since?: number; until?: number; afterWorkId?: string; beforeWorkId?: string; keyword?: string; excludeIds?: string[]; keywords?: string[]; contentType?: 'video'|'image'|'all'}): Promise<DiscoverReadResult> {
     const sourcePage = location.href;
     const entries: DiscoverEntry[] = [];
     const seen = new Set<string>();
     const max = Math.max(1, Math.min(5000, Math.floor(data.limit)));
-    const keywords = (data.keywords || []).map(value => value.toLocaleLowerCase()).filter(Boolean);
+    const keywords = [...(data.keywords || []), ...(data.keyword ? [data.keyword] : [])].map(value => value.toLocaleLowerCase()).filter(Boolean);
+    const excluded = new Set((data.excludeIds || []).map(value => value.includes(':') ? value.split(':').pop()! : value));
+    let anchorSeen = !data.afterWorkId && !data.beforeWorkId;
+    let stopBeforeAnchor = false;
     const pushPost = async (candidate: any) => {
-        if (entries.length >= max) return;
+        if (entries.length >= max || stopBeforeAnchor) return;
         const post = await collect(candidate).catch(() => undefined);
         if (!post || seen.has(post.id)) return;
         const title = String(post.fields['笔记标题'] || post.fields['视频描述'] || '').split('\n')[0].trim();
@@ -408,7 +411,15 @@ async function discoverPosts(platform: Platform, data: {page: string; kind: 'cre
             : (post.fields['视频类型'] === '图集' ? 'image' : 'video');
         const publishedAt = Number(post.fields['发布时间']);
         const searchable = `${title} ${discoverText(post)}`.toLocaleLowerCase();
-        if (data.contentType && contentType !== data.contentType) return;
+        if (data.contentType && data.contentType !== 'all' && contentType !== data.contentType) return;
+        if (data.afterWorkId && !anchorSeen) {
+            if (post.id === data.afterWorkId) anchorSeen = true;
+            return;
+        }
+        if (data.beforeWorkId && post.id === data.beforeWorkId) {
+            stopBeforeAnchor = true;
+            return;
+        }
         if (Number.isFinite(data.since) && Number.isFinite(publishedAt) && publishedAt < Number(data.since)) return;
         if (Number.isFinite(data.until) && Number.isFinite(publishedAt) && publishedAt > Number(data.until)) return;
         if (keywords.length && !keywords.every(keyword => searchable.includes(keyword))) return;
@@ -422,6 +433,11 @@ async function discoverPosts(platform: Platform, data: {page: string; kind: 'cre
             contentType,
             ...(Number.isFinite(publishedAt) ? {publishedAt} : {}),
             sourcePage,
+            ...(excluded.has(post.id) ? {status: 'skipped_existing' as const} : {}),
+            desc: String(post.fields['笔记内容'] || post.fields['视频描述'] || ''),
+            hashtags: Array.isArray(post.fields['笔记话题']) ? post.fields['笔记话题'] as string[] : Array.isArray(post.fields['视频话题']) ? post.fields['视频话题'] as string[] : [],
+            mediaType: contentType === 'image' ? 'image_gallery' : 'video',
+            ...(post.metadata ? {metadata: post.metadata} : {}),
         });
     };
 
@@ -436,7 +452,7 @@ async function discoverPosts(platform: Platform, data: {page: string; kind: 'cre
         for await (const raw of mixPosts(mixId, new AbortController().signal)) {
             await pushPost({platform: 'dy', id: String(raw.aweme_id), href: raw.share_url || `https://www.douyin.com/video/${raw.aweme_id}`, kind: 'post', raw});
             count += 1;
-            if (entries.length >= max || count >= max * 4) break;
+            if (entries.length >= max || stopBeforeAnchor || count >= max * 4) break;
         }
     } else {
         let authorContext = current?.kind === 'author' ? current : undefined;
@@ -466,7 +482,7 @@ async function discoverPosts(platform: Platform, data: {page: string; kind: 'cre
         for await (const candidate of authorPosts(authorContext, mode, max, new AbortController().signal)) {
             await pushPost(candidate);
             count += 1;
-            if (entries.length >= max || count >= max * 4) break;
+            if (entries.length >= max || stopBeforeAnchor || count >= max * 4) break;
         }
         pages = Math.max(1, Math.ceil(count / 20));
     }
@@ -503,6 +519,10 @@ export function registerArchiveReader(platform: Platform) {
             limit: Number(data.limit || 20),
             since: data.since,
             until: data.until,
+            afterWorkId: typeof data.afterWorkId === 'string' ? data.afterWorkId : undefined,
+            beforeWorkId: typeof data.beforeWorkId === 'string' ? data.beforeWorkId : undefined,
+            keyword: typeof data.keyword === 'string' ? data.keyword : undefined,
+            excludeIds: Array.isArray(data.excludeIds) ? data.excludeIds.map(String) : undefined,
             keywords: Array.isArray(data.keywords) ? data.keywords.map(String) : undefined,
             contentType: data.contentType === 'image' || data.contentType === 'video' ? data.contentType : undefined,
         }).catch(() => ({reason: barrier() || 'blocked_download' as const}));
@@ -512,6 +532,18 @@ export function registerArchiveReader(platform: Platform) {
             return {reason: 'id_conflict'};
         const reason = barrier();
         if (reason) return {reason};
+        const collected = await collect({platform, id: data.id, href: location.href, kind: 'post'}, undefined, true).catch(() => undefined);
+        if (collected?.metadata && collected.metadata.mediaType === 'image_gallery') {
+            return {
+                id: data.id,
+                urls: [],
+                title: collected.metadata.title,
+                author: collected.metadata.author.name,
+                mediaType: 'image_gallery',
+                workMetadata: collected.metadata,
+                imageUrls: collected.media.filter(item => item.field === '笔记图片' || item.field === '视频图片').map(item => item.url),
+            } as any;
+        }
         const result = await readVideoStaged(platform, data.id, {
             getHref: () => location.href,
             checkBarrier: barrier,
@@ -520,6 +552,14 @@ export function registerArchiveReader(platform: Platform) {
             readDouyinPost: (id, href) => collect({platform: 'dy', id, href, kind: 'post'}, undefined, true),
         }).catch(() => ({reason: barrier() || 'blocked_download' as const}));
         if (pageId(platform, location.href) !== data.id) return {reason: 'id_conflict'};
+        if (!('reason' in result)) {
+            const post = collected || await collect({platform, id: data.id, href: location.href, kind: 'post'}, undefined, true).catch(() => undefined);
+            if (post?.metadata) {
+                (result as any).workMetadata = post.metadata;
+                (result as any).mediaType = post.metadata.mediaType;
+                (result as any).imageUrls = post.media.filter(item => item.field === '笔记图片' || item.field === '视频图片').map(item => item.url);
+            }
+        }
         return result;
     });
     onMessage('archiveComments', async ({data, sender}): Promise<CommentReadResult | {reason: Failure}> => {
