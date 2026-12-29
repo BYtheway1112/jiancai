@@ -1830,6 +1830,8 @@ describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults &
             assert.equal(busyQueue.activeTask?.agentId, 'agent-tab');
             assert.equal(busyQueue.browserLease.locked, true);
             assert.equal(busyQueue.browserLease.holderTaskId, tabSub.taskId);
+            assert.equal(busyQueue.browserLease.holderKind, 'scheduler');
+            assert.equal(busyQueue.browserLease.owner, 'qa:user');
             assert.equal(busyQueue.browserLease.holderAgentId, 'agent-tab');
             assert.equal(busyQueue.connection.connected, true);
 

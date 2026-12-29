@@ -59,6 +59,7 @@ export const resumeCommentsArgsSchema = z.object({
     url: z.string().trim().min(1).max(4096),
     expectedId: z.string().trim().min(1).max(64).optional(),
     limit: z.number().int().positive().max(5000).optional(),
+    includeReplies: z.boolean().optional(),
     output: safeAliasSchema.optional(),
     agentId: safeActorSchema.optional(),
     owner: safeActorSchema.optional(),
@@ -174,7 +175,7 @@ export const previewArchiveRuleArgsSchema = z.object({
 
 export const exportObsidianArgsSchema = z.object({
     input: nonEmptyString.max(4096),
-    output: safeAliasSchema,
+    output: safeAliasSchema.optional(),
     rule: z.string().trim().max(80).optional(),
     tag: z.string().trim().max(128).optional(),
     includeComments: z.boolean().optional(),
@@ -188,6 +189,17 @@ export const createArchiveManifestArgsSchema = z.object({
     kind: z.enum(['creator', 'collection', 'series', 'mixed']).optional(),
     title: z.string().trim().max(512).optional(),
     author: z.string().trim().max(256).optional(),
+    agentId: safeActorSchema.optional(),
+    owner: safeActorSchema.optional(),
+}).strict();
+
+export const archiveManifestArgsSchema = z.object({
+    manifestId: nonEmptyString.max(4096),
+    indices: z.array(z.number().int().positive().max(1_000_000)).max(100_000).optional(),
+    rows: z.array(z.number().int().positive().max(1_000_000)).max(100_000).optional(),
+    contentType: z.enum(['video', 'image']).optional(),
+    dryRun: z.boolean().optional(),
+    output: safeAliasSchema.optional(),
     agentId: safeActorSchema.optional(),
     owner: safeActorSchema.optional(),
 }).strict();
@@ -213,6 +225,7 @@ export const syncCommentsFeishuArgsSchema = z.object({
     mode: z.enum(['summary', 'selected', 'files']).optional(),
     maxComments: z.number().int().positive().max(500).optional(),
     uploadFiles: z.boolean().optional(),
+    dryRun: z.boolean().optional(),
     agentId: safeActorSchema.optional(),
     owner: safeActorSchema.optional(),
 }).strict();
@@ -227,6 +240,7 @@ export const methodSchemas = {
     filter_comments: filterCommentsArgsSchema,
     parse_archive_intent: parseArchiveIntentArgsSchema,
     archive_excel: archiveExcelArgsSchema,
+    archive_manifest: archiveManifestArgsSchema,
     get_task: getTaskArgsSchema,
     resume_task: resumeTaskArgsSchema,
     retry_failed: retryFailedArgsSchema,
@@ -258,6 +272,7 @@ export const ipcRequestSchema = z.object({
         'filter_comments',
         'parse_archive_intent',
         'archive_excel',
+        'archive_manifest',
         'get_task',
         'resume_task',
         'retry_failed',

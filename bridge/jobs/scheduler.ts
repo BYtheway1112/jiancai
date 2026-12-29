@@ -19,6 +19,7 @@ import {
     BROWSER_RESOURCE,
     defaultAdviceForReason,
     JobStore,
+    isBatchTaskKind,
     type ItemRecord,
     type PlatformStates,
     type TaskRecord,
@@ -1100,6 +1101,8 @@ export class JobScheduler extends EventEmitter {
                 ownerId: leaseOwnerId,
                 taskId,
                 agentId: task.agentId,
+                holderKind: 'scheduler',
+                owner: task.owner,
                 ttlMs: leaseTtlMs,
             });
             if (!leaseAttempt.acquired) {
@@ -1723,7 +1726,7 @@ export class JobScheduler extends EventEmitter {
                 this.failedDirectUrlsByItem.delete(taskId + ':' + item.idx);
                 this.failedBrowserUrlsByItem.delete(taskId + ':' + item.idx);
             }
-            if (task.kind === 'archive_excel' || finalState === 'completed') this.transientSources.delete(taskId);
+            if (isBatchTaskKind(task.kind) || finalState === 'completed') this.transientSources.delete(taskId);
         }
         this.verifiedHistoryCache.clear();
         this.options.store.updateTaskState(taskId, finalState, { bumpRevision: true, platformStates });

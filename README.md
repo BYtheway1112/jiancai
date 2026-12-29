@@ -9,7 +9,7 @@
 面向创作者、策划、研究人员与内容团队的 Chrome 扩展。<br>
 不用一张张截图、也不用手动复制链接和文案——在原帖点一下，图片、视频、正文、出处和评论区干货一起留下来，想用的时候直接翻出来。
 
-**稳定版 `v0.8.2`** · 桌面版 Chrome 扩展 · 本地保存 · 无需注册 · GPL-3.0 免费开源
+**源码与本机 Bridge `v0.8.3`** · 公开发行包仍为 `v0.8.2` · 桌面版 Chrome 扩展 · 本地保存 · 无需注册 · GPL-3.0 免费开源
 
 **[下载 Chrome 扩展 · v0.8.2](https://github.com/BYtheway1112/jiancai/releases/download/v0.8.2/jiancai-chrome-0.8.2.zip)**　·　[查看 v0.8.2 发行版](https://github.com/BYtheway1112/jiancai/releases/tag/v0.8.2)
 
@@ -135,7 +135,7 @@
 - **运行包下载**：[jiancai-bridge-0.8.2.zip](https://github.com/BYtheway1112/jiancai/releases/download/v0.8.2/jiancai-bridge-0.8.2.zip)（需 Node.js `>= 22.14.0`，建议安装 FFmpeg / FFprobe）
 - **源码压缩包**：[jiancai-source-0.8.2.zip](https://github.com/BYtheway1112/jiancai/releases/download/v0.8.2/jiancai-source-0.8.2.zip)
 - **安全边界**：Bridge 默认关闭，仅监听本机回环地址 `127.0.0.1`（默认端口 `41736`），通过双向 HMAC-SHA256 配对认证并绑定首个通过校验的扩展来源，不向 Bridge 导出浏览器 Cookie；读写目录采用默认拒绝策略，需在 `~/.jiancai/config.json` 中显式授权。
-- **详细文档**：完整配置、CLI 命令、目录结构、文件格式细节与 23 个 MCP 工具清单见 [Bridge 与 MCP 使用指南](./bridge/README.md)。
+- **详细文档**：完整配置、CLI 命令、目录结构、文件格式细节与 24 个 MCP 工具清单见 [Bridge 与 MCP 使用指南](./bridge/README.md)。
 
 ### 2. 扩展常用设置、快捷键与飞书说明
 

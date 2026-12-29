@@ -6,6 +6,7 @@ import { call as ipcCall } from './client.js';
 import {
     ALLOWED_SHEETS,
     archiveExcelArgsSchema,
+    archiveManifestArgsSchema,
     cancelTaskArgsSchema,
     createArchiveManifestArgsSchema,
     discoverArchiveManifestArgsSchema,
@@ -121,8 +122,24 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
     );
 
     register(
+        'archive_manifest',
+        'After explicit user confirmation, submit selected video entries from a local archive manifest to the resumable verified download queue. dryRun only preflights and never creates a task or downloads. Images are skipped and counted in skipped_non_video.',
+        {
+            manifestId: z.string().trim().min(1).max(4096),
+            indices: z.array(z.number().int().positive().max(1_000_000)).max(100_000).optional(),
+            rows: z.array(z.number().int().positive().max(1_000_000)).max(100_000).optional(),
+            contentType: z.enum(['video', 'image']).optional(),
+            dryRun: z.boolean().optional(),
+            output: safeAliasSchema.optional(),
+            agentId: safeActorSchema.optional(),
+            owner: safeActorSchema.optional(),
+        },
+        archiveManifestArgsSchema,
+    );
+
+    register(
         'extract_comments',
-        'Read visible comment data from an authorized Xiaohongshu or Douyin work page through the paired browser, including comment text and optional replies, then save JSON and CSV files locally. Markdown is created only by an explicit export_obsidian call.',
+        'Read visible comment data from an authorized Xiaohongshu or Douyin work page through the paired browser, including comment text and optional replies, then save JSON and CSV files locally. includeReplies defaults to false. Markdown is created only by an explicit export_obsidian call.',
         {
             url: z.string().trim().min(1).max(4096),
             expectedId: z.string().trim().min(1).max(64).optional(),
@@ -142,6 +159,7 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
             url: z.string().trim().min(1).max(4096),
             expectedId: z.string().trim().min(1).max(64).optional(),
             limit: z.number().int().positive().max(5000).optional(),
+            includeReplies: z.boolean().optional(),
             output: safeAliasSchema.optional(),
             agentId: safeActorSchema.optional(),
             owner: safeActorSchema.optional(),
@@ -151,7 +169,7 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
 
     register(
         'filter_comments',
-        'Filter an existing local comment JSON archive by keywords, author, likes, time, or root/reply kind and write new JSON and CSV files without making platform requests. Markdown is created only by an explicit export_obsidian call.',
+        'Filter an existing local comment JSON archive by keywords, author, likes, time, or root/reply kind and write new JSON and CSV files without making platform requests. This is an offline file-writing tool and defaults to the single output alias when omitted.',
         {
             input: z.string().trim().min(1).max(4096),
             includeKeywords: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
@@ -258,7 +276,7 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
 
     register(
         'inspect_comment_links',
-        'Inspect an existing comment JSON archive for safe, query-stripped links, platform links, media links and hashtags. This never downloads comment media.',
+        'Inspect an existing comment JSON archive for safe, query-stripped links, platform links, media links and hashtags. This offline tool writes JSON, CSV and Markdown files, never downloads comment media, and defaults to the single output alias when omitted.',
         {input: z.string().trim().min(1).max(4096), output: safeAliasSchema.optional(), agentId: safeActorSchema.optional(), owner: safeActorSchema.optional()},
         inspectCommentLinksArgsSchema,
     );
@@ -282,7 +300,7 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
     register(
         'export_obsidian',
         'Export an existing local comment or metadata JSON archive to one Obsidian Markdown note under an explicitly configured output alias.',
-        {input: z.string().trim().min(1).max(4096), output: safeAliasSchema, rule: z.string().trim().max(80).optional(), tag: z.string().trim().max(128).optional(), includeComments: z.boolean().optional(), agentId: safeActorSchema.optional(), owner: safeActorSchema.optional()},
+        {input: z.string().trim().min(1).max(4096), output: safeAliasSchema.optional(), rule: z.string().trim().max(80).optional(), tag: z.string().trim().max(128).optional(), includeComments: z.boolean().optional(), agentId: safeActorSchema.optional(), owner: safeActorSchema.optional()},
         exportObsidianArgsSchema,
     );
 
@@ -313,13 +331,14 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
 
     register(
         'sync_comments_feishu',
-        'Explicitly sync a local comment archive to a configured Feishu table. It writes comment counts, a bounded comment summary and detected links, with optional JSON/CSV files as Feishu attachments. Ordinary video downloads never call this tool.',
+        'Synchronously sync a local comment archive to a configured Feishu table. dryRun validates target authorization and field/count mapping without contacting Feishu. The request is protected by the persistent browser lease and is not a get_task/cancel_task job.',
         {
             input: z.string().trim().min(1).max(4096),
             targetId: z.string().trim().min(1).max(256),
             mode: z.enum(['summary', 'selected', 'files']).optional(),
             maxComments: z.number().int().positive().max(500).optional(),
             uploadFiles: z.boolean().optional(),
+            dryRun: z.boolean().optional(),
             agentId: safeActorSchema.optional(),
             owner: safeActorSchema.optional(),
         },

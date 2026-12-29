@@ -10,7 +10,10 @@ export const BROWSER_RESOURCE = 'chrome_browser';
 const DEFAULT_LEASE_TTL_MS = 90_000;
 const WS_DIAG_NAME = 'chrome';
 
-export type TaskKind = 'archive_excel' | 'download_video';
+export type TaskKind = 'archive_excel' | 'archive_manifest' | 'download_video';
+export function isBatchTaskKind(kind: TaskKind): boolean {
+    return kind === 'archive_excel' || kind === 'archive_manifest';
+}
 export type PlatformRunState = 'idle' | 'running' | 'paused' | 'done';
 
 export type PlatformStateEntry = {
@@ -53,6 +56,8 @@ export type ResourceLeaseRecord = {
     ownerId: string;
     taskId: string;
     agentId?: string;
+    holderKind?: string;
+    owner?: string;
     pid: number;
     acquiredAt: string;
     heartbeatAt: string;
@@ -280,6 +285,8 @@ export class JobStore {
                 owner_id TEXT NOT NULL,
                 task_id TEXT NOT NULL,
                 agent_id TEXT,
+                holder_kind TEXT,
+                owner TEXT,
                 pid INTEGER NOT NULL,
                 acquired_at TEXT NOT NULL,
                 heartbeat_at TEXT NOT NULL,
@@ -317,6 +324,9 @@ export class JobStore {
         if (!itemCols.some(c => c.name === 'reason_detail')) {
             this.db.exec('ALTER TABLE items ADD COLUMN reason_detail TEXT');
         }
+        const leaseCols = this.db.prepare('PRAGMA table_info(resource_leases)').all() as Array<{ name: string }>;
+        if (!leaseCols.some(c => c.name === 'holder_kind')) this.db.exec('ALTER TABLE resource_leases ADD COLUMN holder_kind TEXT');
+        if (!leaseCols.some(c => c.name === 'owner')) this.db.exec('ALTER TABLE resource_leases ADD COLUMN owner TEXT');
 
         // Create indexes after all columns are guaranteed to exist on both fresh and migrated databases
         this.db.exec(`
@@ -363,6 +373,7 @@ export class JobStore {
             outputDir: String(r.output_dir),
             dedupKey: String(r.dedup_key),
             ...(typeof r.agent_id === 'string' && r.agent_id ? { agentId: r.agent_id } : {}),
+            ...(typeof r.holder_kind === 'string' && r.holder_kind ? { holderKind: r.holder_kind } : {}),
             ...(typeof r.owner === 'string' && r.owner ? { owner: r.owner } : {}),
             ...(typeof r.state_reason === 'string' && r.state_reason ? { stateReason: r.state_reason } : {}),
             platformStates: typeof r.platform_state_json === 'string' ? JSON.parse(r.platform_state_json) : {},
@@ -435,14 +446,17 @@ export class JobStore {
                     { existingTaskId: other.taskId },
                 );
             }
-            if (params.kind === 'archive_excel') {
-                throw new BridgeError(
-                    'batch_conflict',
-                    `Output alias "${params.outputAlias}" already belongs to task ${other.taskId}; configure a new output alias instead of appending`,
-                    { existingTaskId: other.taskId },
-                );
+            if (isBatchTaskKind(params.kind)) {
+                if (other.kind === 'download_video') {
+                    throw new BridgeError(
+                        'batch_conflict',
+                        `Output alias "${params.outputAlias}" is already used by single-task output ${other.taskId}; configure a separate batch alias`,
+                        { existingTaskId: other.taskId },
+                    );
+                }
+                continue;
             }
-            if (other.kind === 'archive_excel' || other.outputDir === params.outputDir) {
+            if (isBatchTaskKind(other.kind) || other.outputDir === params.outputDir) {
                 throw new BridgeError(
                     'batch_conflict',
                     `Output alias "${params.outputAlias}" is already owned by batch ${other.taskId}; use a separate output alias`,
@@ -492,16 +506,19 @@ export class JobStore {
                         { existingTaskId: other.taskId },
                     );
                 }
-                // archive_excel exclusively owns its batch root; no mixing with another Excel or single tasks.
-                if (params.kind === 'archive_excel') {
-                    throw new BridgeError(
-                        'batch_conflict',
-                        `Output alias "${params.outputAlias}" already belongs to task ${other.taskId}; configure a new output alias instead of appending`,
-                        { existingTaskId: other.taskId },
-                    );
+                // Batch tasks get an isolated directory after a completed historical batch.
+                if (isBatchTaskKind(params.kind)) {
+                    if (other.kind === 'download_video') {
+                        throw new BridgeError(
+                            'batch_conflict',
+                            `Output alias "${params.outputAlias}" is already used by single-task output ${other.taskId}; configure a separate batch alias`,
+                            { existingTaskId: other.taskId },
+                        );
+                    }
+                    continue;
                 }
-                // download_video must not write into a root owned by an archive_excel batch, nor collide with same outputDir.
-                if (other.kind === 'archive_excel' || other.outputDir === params.outputDir) {
+                // download_video must not write into a root owned by a batch, nor collide with same outputDir.
+                if (isBatchTaskKind(other.kind) || other.outputDir === params.outputDir) {
                     throw new BridgeError(
                         'batch_conflict',
                         `Output alias "${params.outputAlias}" is already owned by batch ${other.taskId}; use a separate output alias`,
@@ -511,7 +528,7 @@ export class JobStore {
             }
 
             const now = new Date().toISOString();
-            const prefix = params.kind === 'archive_excel' ? 'arc' : 'vid';
+            const prefix = isBatchTaskKind(params.kind) ? 'arc' : 'vid';
             const taskId = `${prefix}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
 
             const platformStates: PlatformStates = {};
@@ -598,6 +615,11 @@ export class JobStore {
         const task = this.parseTaskRow(row);
         const cnt = this.db.prepare('SELECT COUNT(*) AS c FROM items WHERE task_id = ?').get(task.taskId) as { c: number };
         return { task, totalRows: Number(cnt.c) };
+    }
+
+    listTasksByOutputAlias(outputAlias: string): TaskRecord[] {
+        const rows = this.db.prepare('SELECT * FROM tasks WHERE output_alias = ? ORDER BY created_at ASC').all(outputAlias) as Record<string, unknown>[];
+        return rows.map(row => this.parseTaskRow(row));
     }
 
     findExistingWorkCandidates(platform: Platform, workId: string, excludeTaskId?: string): ExistingWorkMatch[] {
@@ -719,6 +741,8 @@ export class JobStore {
             ownerId: String(r.owner_id),
             taskId: String(r.task_id),
             ...(typeof r.agent_id === 'string' && r.agent_id ? { agentId: r.agent_id } : {}),
+            ...(typeof r.holder_kind === 'string' && r.holder_kind ? { holderKind: r.holder_kind } : {}),
+            ...(typeof r.owner === 'string' && r.owner ? { owner: r.owner } : {}),
             pid: Number(r.pid),
             acquiredAt: String(r.acquired_at),
             heartbeatAt: String(r.heartbeat_at),
@@ -731,6 +755,8 @@ export class JobStore {
         ownerId: string;
         taskId: string;
         agentId?: string;
+        holderKind?: string;
+        owner?: string;
         pid?: number;
         ttlMs?: number;
         nowMs?: number;
@@ -749,13 +775,17 @@ export class JobStore {
             const nowIso = new Date(nowMs).toISOString();
             const expIso = new Date(nowMs + ttlMs).toISOString();
             const safeAgent = params.agentId ? clip(params.agentId, 64) : null;
+            const safeHolderKind = params.holderKind ? clip(params.holderKind, 64) : null;
+            const safeOwner = params.owner ? clip(params.owner, 64) : null;
             this.db.prepare(`
-                INSERT INTO resource_leases (resource, owner_id, task_id, agent_id, pid, acquired_at, heartbeat_at, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO resource_leases (resource, owner_id, task_id, agent_id, holder_kind, owner, pid, acquired_at, heartbeat_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(resource) DO UPDATE SET
                     owner_id = excluded.owner_id,
                     task_id = excluded.task_id,
                     agent_id = excluded.agent_id,
+                    holder_kind = excluded.holder_kind,
+                    owner = excluded.owner,
                     pid = excluded.pid,
                     acquired_at = excluded.acquired_at,
                     heartbeat_at = excluded.heartbeat_at,
@@ -765,6 +795,8 @@ export class JobStore {
                 params.ownerId,
                 params.taskId,
                 safeAgent,
+                safeHolderKind,
+                safeOwner,
                 params.pid ?? process.pid,
                 nowIso,
                 nowIso,

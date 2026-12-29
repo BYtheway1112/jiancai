@@ -12,6 +12,7 @@ import {
     computePauseInfo,
     defaultAdviceForReason,
     JobStore,
+    isBatchTaskKind,
     type ExistingWorkMatch,
     type PlatformStates,
     type TaskState,
@@ -32,6 +33,7 @@ import {
     isPathInside,
     loadConfig,
     loadPairing,
+    defaultOutputAlias,
     resolveInputPath,
     resolveOutputDir,
     resolveSourceRef,
@@ -395,6 +397,74 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
 
     const getConfig = async (): Promise<Config> => loadConfig(home);
 
+        const selectBatchOutputDir = (alias: string, aliasRoot: string, dedupKey: string): string => {
+            const priorBatches = store!.listTasksByOutputAlias(alias).filter(task => isBatchTaskKind(task.kind));
+            if (!priorBatches.length) return aliasRoot;
+            const slug = `批次-${Date.now().toString(36)}-${dedupKey.slice(0, 10)}`;
+            return path.join(aliasRoot, slug);
+        };
+
+        type DirectBrowserKind = 'extract_comments' | 'resume_comments' | 'discover_archive_manifest' | 'sync_comments_feishu';
+        let directBrowserRequest: {
+            requestId: string;
+            holderKind: DirectBrowserKind;
+            holderTaskId: string;
+            agentId?: string;
+            owner?: string;
+            acquiredAt: string;
+            expiresAt: string;
+        } | null = null;
+
+        const withDirectBrowserLease = async <T>(params: {
+            holderKind: DirectBrowserKind;
+            holderTaskId: string;
+            agentId?: string;
+            owner?: string;
+        }, fn: () => Promise<T>): Promise<T> => {
+            const ownerId = `direct-${crypto.randomUUID()}`;
+            const ttlMs = options.leaseTtlMs ?? 90_000;
+            const attempt = store!.acquireLease({
+                resource: BROWSER_RESOURCE,
+                ownerId,
+                taskId: params.holderTaskId,
+                agentId: params.agentId,
+                owner: params.owner,
+                holderKind: params.holderKind,
+                ttlMs,
+            });
+            if (!attempt.acquired) {
+                throw new BridgeError('browser_lease_busy', '浏览器资源正在被其他任务或直连请求占用，请稍后重试', {
+                    holderKind: attempt.lease.holderKind ?? 'scheduler',
+                    holderTaskId: attempt.lease.taskId,
+                    ...(attempt.lease.agentId ? {agentId: attempt.lease.agentId} : {}),
+                    ...(attempt.lease.owner ? {owner: attempt.lease.owner} : {}),
+                    expiresAt: attempt.lease.expiresAt,
+                });
+            }
+            directBrowserRequest = {
+                requestId: ownerId,
+                holderKind: params.holderKind,
+                holderTaskId: params.holderTaskId,
+                ...(params.agentId ? {agentId: params.agentId} : {}),
+                ...(params.owner ? {owner: params.owner} : {}),
+                acquiredAt: attempt.lease.acquiredAt,
+                expiresAt: attempt.lease.expiresAt,
+            };
+            const renewTimer = setInterval(() => {
+                store!.renewLease(BROWSER_RESOURCE, ownerId, ttlMs);
+                const current = store!.getLease(BROWSER_RESOURCE);
+                if (directBrowserRequest?.requestId === ownerId && current) directBrowserRequest.expiresAt = current.expiresAt;
+            }, Math.max(1_000, Math.floor(ttlMs / 3)));
+            renewTimer.unref?.();
+            try {
+                return await fn();
+            } finally {
+                clearInterval(renewTimer);
+                store!.releaseLease(BROWSER_RESOURCE, ownerId);
+                if (directBrowserRequest?.requestId === ownerId) directBrowserRequest = null;
+            }
+        };
+
     try {
         const initialConfig = await getConfig();
         const requestedPort = options.port ?? initialConfig.port ?? PORT;
@@ -594,6 +664,15 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                 const rows = await archive.readRows(authorizedInput, task.selection);
                 if (await sha256File(authorizedInput) !== currentSha) throw new BridgeError('input_changed','工作簿在读取时已变化');
                 scheduler.setTransientSources(taskId, rows);
+            } else if (task.kind === 'archive_manifest') {
+                if (!task.inputPath || !task.inputSha256) {
+                    throw new BridgeError('need_source', 'Task is missing original archive manifest metadata');
+                }
+                const authorizedManifest = await resolveCommentInputPath(task.inputPath, config);
+                const currentSha = await sha256File(authorizedManifest);
+                if (currentSha !== task.inputSha256) throw new BridgeError('input_changed', '归档清单指纹已变化，禁止按旧索引续跑');
+                const built = await readManifestRows(authorizedManifest, config, archive, task.selection?.rows);
+                scheduler.setTransientSources(taskId, built.rows);
             } else if (task.kind === 'download_video') {
                 if (!scheduler.hasTransientSources(taskId)) {
                     if (task.sourceRef) {
@@ -696,16 +775,87 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
             ...(match.item.entry.relativePath ? { relativePath: match.item.entry.relativePath } : {}),
         });
 
+        const resolveManifestPath = async (manifestIdOrPath: string, config: Config): Promise<string> => {
+            const raw = manifestIdOrPath.trim();
+            if (!raw) throw new BridgeError('invalid_input', 'manifestId is required');
+            const candidates = raw.toLowerCase().endsWith('.json') || raw.includes('/') || raw.includes(path.sep)
+                ? [raw]
+                : Object.values(config.outputs).map(root => path.join(root, '归档清单', `${raw}.json`));
+            for (const candidate of candidates) {
+                try {
+                    return await resolveCommentInputPath(candidate, config);
+                } catch {
+                    // Try the next authorized output root.
+                }
+            }
+            throw new BridgeError('input_not_found', '归档清单不存在或不在授权输出目录内');
+        };
+
+        const readManifestRows = async (manifestPath: string, config: Config, archive: Archive, selectedIndices?: number[]): Promise<{
+            rows: Row[];
+            totalEntries: number;
+            selectedEntries: number;
+            skippedNonVideo: number;
+            duplicateItems: number;
+            parseErrors: number;
+        }> => {
+            let parsed: any;
+            try { parsed = JSON.parse(await fsp.readFile(manifestPath, 'utf8')); }
+            catch { throw new BridgeError('invalid_input', '归档清单 JSON 无法读取'); }
+            if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.entries)) {
+                throw new BridgeError('invalid_input', '归档清单格式无效');
+            }
+            const requested = selectedIndices?.length ? new Set(selectedIndices) : undefined;
+            const selected = parsed.entries.filter((entry: any) => requested ? requested.has(Number(entry.index)) : true);
+            let skippedNonVideo = 0;
+            let duplicateItems = 0;
+            let parseErrors = 0;
+            const seen = new Set<string>();
+            const rows: Row[] = [];
+            for (const entry of selected) {
+                const type = entry.contentType === 'image' ? 'image' : 'video';
+                if (type !== 'video') {
+                    skippedNonVideo += 1;
+                    continue;
+                }
+                const source = typeof entry.page === 'string' && entry.page ? entry.page : entry.url;
+                if (typeof source !== 'string' || !source) {
+                    parseErrors += 1;
+                    rows.push({platform: entry.platform === 'xhs' ? 'xhs' : 'dy', sheet: '归档清单', row: Number(entry.index), key: `manifest:${entry.index}`, title: String(entry.title || ''), author: String(entry.author || ''), error: 'invalid_source'});
+                    continue;
+                }
+                try {
+                    const parsedRow = parseSourceStrict(archive, source, typeof entry.id === 'string' ? entry.id : undefined);
+                    const row: Row = {
+                        ...parsedRow,
+                        sheet: '归档清单',
+                        row: Number(entry.index),
+                        title: String(entry.title || parsedRow.title || ''),
+                        author: String(entry.author || parsedRow.author || ''),
+                    };
+                    if (seen.has(row.key)) {
+                        duplicateItems += 1;
+                        continue;
+                    }
+                    seen.add(row.key);
+                    rows.push(row);
+                } catch (err: unknown) {
+                    parseErrors += 1;
+                    const platform: Platform = entry.platform === 'xhs' ? 'xhs' : 'dy';
+                    rows.push({platform, sheet: '归档清单', row: Number(entry.index), key: `manifest:${entry.index}`, title: String(entry.title || ''), author: String(entry.author || ''), error: err instanceof BridgeError ? err.code : 'invalid_source'});
+                }
+            }
+            return {rows, totalEntries: parsed.entries.length, selectedEntries: selected.length, skippedNonVideo, duplicateItems, parseErrors};
+        };
+
         const extractComments = async (args: Record<string, unknown>, resume: boolean): Promise<unknown> => {
             const rawUrl = String(args.url);
             const expectedId = typeof args.expectedId === 'string' ? args.expectedId : undefined;
             const limit = typeof args.limit === 'number' ? args.limit : 1000;
-            // A resume is specifically for the reply pass after human verification.
-            const includeReplies = resume ? true : args.includeReplies !== false;
-            const outputAlias = typeof args.output === 'string' ? args.output : undefined;
             const agentId = typeof args.agentId === 'string' ? args.agentId : undefined;
             const owner = typeof args.owner === 'string' ? args.owner : undefined;
             const config = await getConfig();
+            const outputAlias = typeof args.output === 'string' ? args.output : defaultOutputAlias(config, 'single');
             const archive = await getArchive();
             let row = parseSourceStrict(archive, rawUrl, expectedId);
             if (row.page && isSupportedShortLink(row.page, row.platform)) {
@@ -730,8 +880,16 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                 }
             }
 
+            const explicitIncludeReplies = typeof args.includeReplies === 'boolean' ? args.includeReplies : undefined;
+            const includeReplies = explicitIncludeReplies ?? (resume && typeof previous?.includeReplies === 'boolean' ? previous.includeReplies : false);
+
             const taskId = `comment-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-            const result = await chrome!.extractComments({taskId, platform: row.platform, expectedId: row.id, page: row.page, limit, includeReplies});
+            const result = await withDirectBrowserLease({
+                holderKind: resume ? 'resume_comments' : 'extract_comments',
+                holderTaskId: taskId,
+                agentId,
+                owner,
+            }, () => chrome!.extractComments({taskId, platform: row.platform, expectedId: row.id!, page: row.page!, limit, includeReplies}));
             const fresh = dedupeComments(result.comments);
             const merged = previous
                 ? dedupeComments([...(previous.comments as CommentRecord[]), ...fresh.comments])
@@ -751,6 +909,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                 ...(result.partial !== undefined ? {partial: result.partial} : {}),
                 ...(result.partialReason ? {partialReason: result.partialReason} : {}),
                 duplicatesRemoved: (previous?.duplicatesRemoved || 0) + fresh.duplicatesRemoved + merged.duplicatesRemoved,
+                includeReplies,
                 ...(agentId ? {agentId} : {}),
                 ...(owner ? {owner} : {}),
             };
@@ -787,8 +946,16 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
             const page = parsed.toString();
             if (!isAllowedPageUrl(page, platform)) throw new BridgeError('invalid_page', '主页、合集或系列 URL 不在支持范围内');
             const kind = (args.kind === 'creator' || args.kind === 'collection' || args.kind === 'series' || args.kind === 'mixed') ? args.kind : 'mixed';
-            const result = await chrome!.discoverArchive({
-                taskId: `discover-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+            const config = await getConfig();
+            const outputAlias = typeof args.output === 'string' ? args.output : defaultOutputAlias(config, 'single');
+            const taskId = `discover-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+            const result = await withDirectBrowserLease({
+                holderKind: 'discover_archive_manifest',
+                holderTaskId: taskId,
+                agentId: typeof args.agentId === 'string' ? args.agentId : undefined,
+                owner: typeof args.owner === 'string' ? args.owner : undefined,
+            }, () => chrome!.discoverArchive({
+                taskId,
                 platform,
                 page,
                 kind,
@@ -797,9 +964,8 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                 ...(typeof args.until === 'number' ? {until: args.until} : {}),
                 ...(Array.isArray(args.keywords) ? {keywords: args.keywords.map(String)} : {}),
                 ...(args.contentType === 'image' || args.contentType === 'video' ? {contentType: args.contentType} : {}),
-            });
-            const config = await getConfig();
-            const {alias, dir} = await resolveOutputDir(typeof args.output === 'string' ? args.output : undefined, config, {create: true});
+            }));
+            const {alias, dir} = await resolveOutputDir(outputAlias, config, {create: true});
             const safeDir = await ensureSafeRoot(path.join(await ensureSafeRoot(dir), '归档清单'));
             const id = manifestId();
             const entries = result.entries.map((entry: DiscoverEntry, index) => ({...entry, index: index + 1, status: 'pending'}));
@@ -869,17 +1035,38 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                 })),
                 ...(files.length ? {files} : {}),
             };
-            return chrome!.syncComments({
+            const targetId = String(args.targetId);
+            if (config.feishuTargets?.length && !config.feishuTargets.includes(targetId)) {
+                throw new BridgeError('unauthorized_target', 'targetId 不在 config.json 的 feishuTargets 白名单中');
+            }
+            const dryRun = args.dryRun === true;
+            const mapping = {
+                targetId,
+                mode,
+                uploadFiles: args.uploadFiles !== false && mode !== 'summary',
+                commentCount: payload.comments.length,
+                fileCount: files.length,
+                ...(config.feishuTargets?.length ? {targetAllowlisted: true} : {authorizationRequired: true}),
+                warning: config.feishuTargets?.length ? undefined : '需用户显式授权 targetId 且确认扩展飞书登录态',
+            };
+            if (dryRun) return {dryRun: true, ...mapping, sourceFile: inputPath};
+            const taskId = `feishu-comments-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+            return withDirectBrowserLease({
+                holderKind: 'sync_comments_feishu',
+                holderTaskId: taskId,
+                agentId: typeof args.agentId === 'string' ? args.agentId : undefined,
+                owner: typeof args.owner === 'string' ? args.owner : undefined,
+            }, () => chrome!.syncComments({
                 requestId: crypto.randomUUID(),
-                taskId: `feishu-comments-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+                taskId,
                 platform: payload.platform,
                 generation: 0,
                 type: 'sync_comments',
-                targetId: String(args.targetId),
+                targetId,
                 mode,
                 uploadFiles: args.uploadFiles !== false && mode !== 'summary',
                 payload,
-            });
+            }));
         };
 
         const handleMethod = async (method: Method, args: Record<string, unknown>): Promise<unknown> => {
@@ -938,7 +1125,9 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                                 resource: lease.resource,
                                 locked: true,
                                 holderTaskId: lease.taskId,
-                                ...(lease.agentId ? { holderAgentId: lease.agentId } : {}),
+                                ...(lease.holderKind ? { holderKind: lease.holderKind } : {}),
+                                ...(lease.agentId ? { agentId: lease.agentId, holderAgentId: lease.agentId } : {}),
+                                ...(lease.owner ? { owner: lease.owner } : {}),
                                 acquiredAt: lease.acquiredAt,
                                 heartbeatAt: lease.heartbeatAt,
                                 expiresAt: lease.expiresAt,
@@ -947,6 +1136,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                                 resource: BROWSER_RESOURCE,
                                 locked: false,
                             },
+                        directBrowserRequest,
                         dependencies: tools,
                         storage,
                         platforms: platformStatus,
@@ -1006,7 +1196,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                     return withSubmitLock(async () => {
                         const config = await getConfig();
                         const archive = await getArchive();
-                        const { alias, dir: aliasRoot } = await resolveOutputDir(outputAlias, config, { create: false });
+                        const { alias, dir: aliasRoot } = await resolveOutputDir(outputAlias ?? defaultOutputAlias(config, 'single'), config, { create: false });
 
                         let rawSource = sourceRef ? resolveSourceRef(sourceRef, config) : url!;
                         let row = parseSourceStrict(archive, rawSource, expectedId);
@@ -1157,7 +1347,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                     };
                     const normalized = dedupeComments(source.comments as any[]);
                     const selected = filterComments(normalized.comments, filter);
-                    const {alias, dir} = await resolveOutputDir(typeof args.output === 'string' ? args.output : undefined, config, {create: true});
+                    const {alias, dir} = await resolveOutputDir(typeof args.output === 'string' ? args.output : defaultOutputAlias(config, 'single'), config, {create: true});
                     const safeRoot = await ensureSafeRoot(dir);
                     const commentDir = await ensureSafeRoot(path.join(safeRoot, '评论区'));
                     const base = path.basename(inputPath, '.json');
@@ -1200,21 +1390,34 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                         args.sheets as string[] | undefined,
                         args.rows as number[] | undefined,
                     );
-                    const outputAlias = typeof args.output === 'string' ? args.output : undefined;
                     const dryRun = Boolean(args.dryRun);
                     const agentId = typeof args.agentId === 'string' ? args.agentId : undefined;
                     const owner = typeof args.owner === 'string' ? args.owner : undefined;
 
                     const config = await getConfig();
                     const archive = await getArchive();
+                    const outputAlias = typeof args.output === 'string' ? args.output : defaultOutputAlias(config, 'batch');
                     const resolvedInput = await resolveInputPath(input, config, { requireXlsx: true });
-                    const { alias, dir } = await resolveOutputDir(outputAlias, config, { create: !dryRun });
+                    const { alias, dir: aliasRoot } = await resolveOutputDir(outputAlias, config, { create: !dryRun });
 
-                    if (path.join(dir,'归档索引.xlsx').normalize('NFC').toLowerCase() === resolvedInput.normalize('NFC').toLowerCase())
+                    if (path.join(aliasRoot,'归档索引.xlsx').normalize('NFC').toLowerCase() === resolvedInput.normalize('NFC').toLowerCase())
                         throw new BridgeError('input_output_conflict','归档索引与输入工作簿同名，请另选输出目录');
                     const beforeRead = await sha256File(resolvedInput);
                     const rows = await archive.readRows(resolvedInput, selection);
-                    const preflight = await runPreflight(rows, dir, config, archive);
+                    const dedupKey = computeDedupKey({
+                        kind: 'archive_excel',
+                        inputSha256: beforeRead,
+                        selection: selection ?? null,
+                        outputDir: aliasRoot,
+                    });
+                    const existingExact = store!.getTaskByDedupKey(dedupKey);
+                    if (!dryRun && existingExact) {
+                        const { task, totalRows } = existingExact;
+                        if (!scheduler.hasTransientSources(task.taskId)) scheduler.setTransientSources(task.taskId, rows);
+                        return {taskId: task.taskId, state: task.state, totalRows, duplicate: true, dedupReason: 'dedup_key', ...(task.agentId ? {agentId: task.agentId} : {}), ...(task.owner ? {owner: task.owner} : {})};
+                    }
+                    let dir = selectBatchOutputDir(alias, aliasRoot, dedupKey);
+                    let preflight = await runPreflight(rows, dir, config, archive);
 
                     if (dryRun) {
                         return {
@@ -1231,13 +1434,14 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                     return withSubmitLock(async () => {
                         const inputSha256 = await sha256File(resolvedInput);
                         if (beforeRead !== inputSha256) throw new BridgeError('input_changed','工作簿在预检时已变化，请重新提交');
-                        const dedupKey = computeDedupKey({
-                            kind: 'archive_excel',
-                            inputSha256,
-                            selection: selection ?? null,
-                            outputDir: dir,
-                        });
-
+                        const lockedDir = selectBatchOutputDir(alias, aliasRoot, dedupKey);
+                        if (lockedDir !== dir) {
+                            dir = lockedDir;
+                            preflight = await runPreflight(rows, dir, config, archive);
+                        }
+                        if (preflight.blockers.length > 0) {
+                            throw new BridgeError('preflight_blocked', preflight.blockers[0], { preflight });
+                        }
                         // 1. Check exact dedupKey first
                         const existingExact = store!.getTaskByDedupKey(dedupKey);
                         if (existingExact) {
@@ -1267,7 +1471,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                         store!.assertOutputAliasAvailable({
                             kind: 'archive_excel',
                             outputAlias: alias,
-                            outputAliasRoot: dir,
+                            outputAliasRoot: aliasRoot,
                             outputDir: dir,
                         });
 
@@ -1349,6 +1553,72 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                                 warnings: preflight.warnings,
                             },
                         };
+                    });
+                }
+
+                case 'archive_manifest': {
+                    const config = await getConfig();
+                    const archive = await getArchive();
+                    const manifestPath = await resolveManifestPath(String(args.manifestId), config);
+                    const selectedIndices = [...new Set([
+                        ...(Array.isArray(args.indices) ? args.indices.map(Number) : []),
+                        ...(Array.isArray(args.rows) ? args.rows.map(Number) : []),
+                    ])].sort((a, b) => a - b);
+                    const dryRun = args.dryRun === true;
+                    const requestedType = args.contentType === 'image' ? 'image' : 'video';
+                    const outputAlias = typeof args.output === 'string' ? args.output : defaultOutputAlias(config, 'batch');
+                    const {alias, dir: aliasRoot} = await resolveOutputDir(outputAlias, config, {create: !dryRun});
+                    const beforeRead = await sha256File(manifestPath);
+                    const built = await readManifestRows(manifestPath, config, archive, selectedIndices);
+                    const rows = requestedType === 'video' ? built.rows : [];
+                    const skippedNonVideo = built.skippedNonVideo + (requestedType === 'image' ? built.rows.length : 0);
+                    const dedupKey = computeDedupKey({kind: 'archive_manifest', manifestSha256: beforeRead, indices: selectedIndices.length ? selectedIndices : null, contentType: requestedType, outputDir: aliasRoot});
+                    let dir = selectBatchOutputDir(alias, aliasRoot, dedupKey);
+                    let preflight = await runPreflight(rows, dir, config, archive);
+                    const summary = {
+                        manifestId: path.basename(manifestPath, '.json'),
+                        manifestPath,
+                        totalEntries: built.totalEntries,
+                        selectedEntries: built.selectedEntries,
+                        executableRows: rows.length,
+                        skipped_non_video: skippedNonVideo,
+                        duplicateItems: built.duplicateItems,
+                        parseErrors: built.parseErrors,
+                        outputAlias: alias,
+                        outputDir: dir,
+                        preflight,
+                    };
+                    if (dryRun) return {dryRun: true, ...summary};
+                    if (preflight.blockers.length > 0) throw new BridgeError('preflight_blocked', preflight.blockers[0], {preflight});
+                    return withSubmitLock(async () => {
+                        const currentSha = await sha256File(manifestPath);
+                        if (currentSha !== beforeRead) throw new BridgeError('input_changed', '归档清单在预检时已变化，请重新提交');
+                        const lockedDir = selectBatchOutputDir(alias, aliasRoot, dedupKey);
+                        if (lockedDir !== dir) {
+                            dir = lockedDir;
+                            preflight = await runPreflight(rows, dir, config, archive);
+                        }
+                        if (preflight.blockers.length > 0) throw new BridgeError('preflight_blocked', preflight.blockers[0], {preflight});
+                        const existing = store!.getTaskByDedupKey(dedupKey);
+                        if (existing) {
+                            const {task, totalRows} = existing;
+                            if (!scheduler.hasTransientSources(task.taskId)) scheduler.setTransientSources(task.taskId, rows);
+                            return {taskId: task.taskId, state: task.state, totalRows, duplicate: true, dedupReason: 'dedup_key', outputDir: task.outputDir, skipped_non_video: skippedNonVideo};
+                        }
+                        store!.assertOutputAliasAvailable({kind: 'archive_manifest', outputAlias: alias, outputAliasRoot: aliasRoot, outputDir: dir});
+                        const agentId = typeof args.agentId === 'string' ? args.agentId : undefined;
+                        const owner = typeof args.owner === 'string' ? args.owner : undefined;
+                        const {task, duplicate, totalRows} = store!.createTaskOrGetDuplicate({
+                            kind: 'archive_manifest', inputPath: manifestPath, inputSha256: beforeRead,
+                            selection: selectedIndices.length ? {rows: selectedIndices} : undefined,
+                            outputAlias: alias, outputAliasRoot: aliasRoot, outputDir: dir, dedupKey,
+                            agentId, owner, rows,
+                        });
+                        if (!duplicate) {
+                            scheduler.setTransientSources(task.taskId, rows);
+                            scheduler.enqueue(task.taskId);
+                        }
+                        return {taskId: task.taskId, state: task.state, totalRows, outputDir: task.outputDir, skipped_non_video: skippedNonVideo, ...(duplicate ? {duplicate: true} : {})};
                     });
                 }
 
@@ -1623,7 +1893,9 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                                 resource: lease.resource,
                                 locked: true,
                                 holderTaskId: lease.taskId,
-                                ...(lease.agentId ? { holderAgentId: lease.agentId } : {}),
+                                ...(lease.holderKind ? { holderKind: lease.holderKind } : {}),
+                                ...(lease.agentId ? { agentId: lease.agentId, holderAgentId: lease.agentId } : {}),
+                                ...(lease.owner ? { owner: lease.owner } : {}),
                                 acquiredAt: lease.acquiredAt,
                                 heartbeatAt: lease.heartbeatAt,
                                 expiresAt: lease.expiresAt,
@@ -1632,6 +1904,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                                 resource: BROWSER_RESOURCE,
                                 locked: false,
                             },
+                        directBrowserRequest,
                         connection: {
                             paired: Boolean(pairing),
                             ...chrome!.extensionInfo,
@@ -1672,7 +1945,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                         throw new BridgeError('invalid_input', 'Comment input JSON has an invalid archive shape');
                     }
                     const inspected = inspectCommentLinks(source.comments as CommentRecord[]);
-                    const {alias, dir} = await resolveOutputDir(typeof args.output === 'string' ? args.output : undefined, config, {create: true});
+                    const {alias, dir} = await resolveOutputDir(typeof args.output === 'string' ? args.output : defaultOutputAlias(config, 'single'), config, {create: true});
                     const commentDir = await ensureSafeRoot(path.join(await ensureSafeRoot(dir), '评论区'));
                     const base = `${path.basename(inputPath, '.json')}-链接`;
                     const jsonPath = path.join(commentDir, `${base}.json`);
@@ -1725,7 +1998,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                     let payload: any;
                     try { payload = JSON.parse(await fsp.readFile(inputPath, 'utf8')); }
                     catch { throw new BridgeError('invalid_input', 'Obsidian 输入 JSON 无法读取'); }
-                    const {alias, dir} = await resolveOutputDir(String(args.output), config, {create: true});
+                    const {alias, dir} = await resolveOutputDir(typeof args.output === 'string' ? args.output : defaultOutputAlias(config, 'single'), config, {create: true});
                     const ruleName = typeof args.rule === 'string' ? args.rule : undefined;
                     const rules = await loadRules(path.join(home, 'archive-rules.json'));
                     const selectedRule = ruleName ? rules.find(rule => rule.name === ruleName) : undefined;
@@ -1747,7 +2020,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
 
                 case 'create_archive_manifest': {
                     const config = await getConfig();
-                    const {alias, dir} = await resolveOutputDir(typeof args.output === 'string' ? args.output : undefined, config, {create: true});
+                    const {alias, dir} = await resolveOutputDir(typeof args.output === 'string' ? args.output : defaultOutputAlias(config, 'single'), config, {create: true});
                     const safeDir = await ensureSafeRoot(path.join(await ensureSafeRoot(dir), '归档清单'));
                     const id = manifestId();
                     const cleanUrls = (args.urls as string[]).map(raw => {

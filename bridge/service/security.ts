@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Config, Platform } from '../contracts/index.js';
 
-export const VERSION = '0.8.2';
+export const VERSION = '0.8.3';
 export const SINGLE_TASKS_SUBDIR = '单条任务';
 
 export class BridgeError extends Error {
@@ -241,6 +241,12 @@ export async function loadConfig(home: string): Promise<Config> {
     if (typeof obj.port === 'number' && Number.isInteger(obj.port) && obj.port >= 0 && obj.port <= 65535) {
         cfg.port = obj.port;
     }
+    if (obj.feishuTargets !== undefined) {
+        if (!Array.isArray(obj.feishuTargets) || obj.feishuTargets.some(value => typeof value !== 'string' || !value.trim() || value.length > 256)) {
+            throw new BridgeError('config_invalid', 'config.feishuTargets must be an array of non-empty target IDs');
+        }
+        cfg.feishuTargets = [...new Set(obj.feishuTargets.map(value => value.trim()))];
+    }
     return cfg;
 }
 
@@ -371,6 +377,12 @@ export async function resolveOutputDir(
     return { alias: key, dir: canonical };
 }
 
+export function defaultOutputAlias(config: Config, kind: 'batch' | 'single'): string | undefined {
+    if (kind === 'batch') return Object.hasOwn(config.outputs, 'default') ? 'default' : undefined;
+    if (Object.hasOwn(config.outputs, 'single')) return 'single';
+    return Object.hasOwn(config.outputs, 'default') ? 'default' : undefined;
+}
+
 /**
  * Verifies that a persisted task's outputAlias is STILL authorized in config.json,
  * still points to the same real directory (not revoked or replaced by a symlink),
@@ -379,18 +391,31 @@ export async function resolveOutputDir(
 export async function verifyAuthorizedTaskOutput(
     outputAlias: string,
     expectedDir: string,
-    kind: 'archive_excel' | 'download_video',
+    kind: 'archive_excel' | 'archive_manifest' | 'download_video',
     config: Config,
 ): Promise<string> {
     const { dir: currentAliasRoot } = await resolveOutputDir(outputAlias, config, { create: false });
     const expectedResolved = path.resolve(expectedDir);
 
-    if (kind === 'archive_excel') {
-        if (currentAliasRoot !== expectedResolved) {
+    if (kind === 'archive_excel' || kind === 'archive_manifest') {
+        if (!isPathInside(currentAliasRoot, expectedResolved)) {
             throw new BridgeError(
                 'unauthorized_output',
-                `Output alias "${outputAlias}" no longer resolves to the task's authorized directory`,
+                `Output alias "${outputAlias}" no longer contains the task's authorized directory`,
             );
+        }
+        for (const p of [expectedResolved]) {
+            try {
+                const st = await fsp.lstat(p);
+                if (st.isSymbolicLink() || !st.isDirectory()) {
+                    throw new BridgeError('unauthorized_output', `Task output path under "${outputAlias}" was replaced by a symlink or non-directory`);
+                }
+            } catch (err: unknown) {
+                if (err instanceof BridgeError) throw err;
+                if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+                    throw new BridgeError('unauthorized_output', `Cannot verify task output path under "${outputAlias}"`);
+                }
+            }
         }
     } else {
         const singleContainer = path.join(currentAliasRoot, SINGLE_TASKS_SUBDIR);

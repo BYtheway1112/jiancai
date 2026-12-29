@@ -6,10 +6,11 @@ export type ToolArgs = {
     jiancai_status: {};
     download_video: {url?: string; sourceRef?: string; expectedId?: string; output?: string; agentId?: string; owner?: string};
     extract_comments: {url: string; expectedId?: string; limit?: number; includeReplies?: boolean; output?: string; agentId?: string; owner?: string};
-    resume_comments: {url: string; expectedId?: string; limit?: number; output?: string; agentId?: string; owner?: string};
+    resume_comments: {url: string; expectedId?: string; limit?: number; includeReplies?: boolean; output?: string; agentId?: string; owner?: string};
     filter_comments: {input: string; includeKeywords?: string[]; excludeKeywords?: string[]; author?: string; minLikes?: number; since?: number; until?: number; kind?: 'all'|'root'|'reply'; output?: string; agentId?: string; owner?: string};
     parse_archive_intent: {text: string};
     archive_excel: {input: string; sheets?: string[]; rows?: number[]; output?: string; dryRun?: boolean; agentId?: string; owner?: string};
+    archive_manifest: {manifestId: string; indices?: number[]; rows?: number[]; contentType?: 'video'|'image'; dryRun?: boolean; output?: string; agentId?: string; owner?: string};
     get_task: {taskId: string; sinceRevision?: number; waitMs?: number};
     resume_task: {taskId: string; filter?: 'unfinished' | 'unverified' | 'failed'};
     retry_failed: {taskId: string};
@@ -22,15 +23,15 @@ export type ToolArgs = {
     save_archive_rule: {name: string; template: string; collision?: 'suffix'|'skip'|'overwrite'; description?: string};
     list_archive_rules: {};
     preview_archive_rule: {rule?: string; template?: string; platform?: Platform; author?: string; title?: string; workId?: string; date?: string; kind?: string; tag?: string};
-    export_obsidian: {input: string; output: string; rule?: string; tag?: string; includeComments?: boolean; agentId?: string; owner?: string};
+    export_obsidian: {input: string; output?: string; rule?: string; tag?: string; includeComments?: boolean; agentId?: string; owner?: string};
     create_archive_manifest: {urls: string[]; output?: string; kind?: 'creator'|'collection'|'series'|'mixed'; title?: string; author?: string; agentId?: string; owner?: string};
     discover_archive_manifest: {url: string; kind?: 'creator'|'collection'|'series'|'mixed'; limit?: number; since?: number; until?: number; keywords?: string[]; contentType?: 'video'|'image'; output?: string; agentId?: string; owner?: string};
-    sync_comments_feishu: {input: string; targetId: string; mode?: 'summary'|'selected'|'files'; maxComments?: number; uploadFiles?: boolean; agentId?: string; owner?: string};
+    sync_comments_feishu: {input: string; targetId: string; mode?: 'summary'|'selected'|'files'; maxComments?: number; uploadFiles?: boolean; dryRun?: boolean; agentId?: string; owner?: string};
 };
 export type Method = keyof ToolArgs | 'stop' | 'pair' | 'unpair';
 export type Config = {
     inputs: string[]; outputs: Record<string,string>; sources?: Record<string,string>;
-    ffmpeg?: string; ffprobe?: string; port?: number;
+    ffmpeg?: string; ffprobe?: string; port?: number; feishuTargets?: string[];
 };
 export type Row = {
     platform: Platform; sheet: string; row: number; id?: string; key: string;

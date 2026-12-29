@@ -148,10 +148,11 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
         await fsp.mkdir(inputRoot, { recursive: true });
         await fsp.mkdir(outsideDir, { recursive: true });
         await fsp.mkdir(outputDir, { recursive: true });
+        await fsp.mkdir(path.join(tmpDir, 'out-single'), { recursive: true });
 
         const config: Config = {
             inputs: [inputRoot],
-            outputs: { default: outputDir },
+            outputs: { default: outputDir, single: path.join(tmpDir, 'out-single') },
             sources: { demo_ref: 'https://www.douyin.com/video/7123456789012345678' },
             port: 0,
         };
@@ -444,7 +445,7 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
         );
     });
 
-    it('exposes the 23 MCP tools, validates schemas (including P1/P2 archive tools), and closing MCP adapter does NOT kill daemon', async () => {
+    it('exposes the 24 MCP tools, validates schemas (including P1/P2 archive tools), and closing MCP adapter does NOT kill daemon', async () => {
         const mcpServer = createMcpServer((method, args) => call(method, args, { home: homeDir }));
         const client = new Client({ name: 'test-agent', version: '1.0.0' });
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -458,6 +459,7 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
         const names = listed.tools.map(t => t.name).sort();
         assert.deepEqual(names, [
             'archive_excel',
+            'archive_manifest',
             'cancel_task',
             'create_archive_manifest',
             'discover_archive_manifest',
@@ -570,6 +572,114 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
         assert.equal(afterDiscQueue.connection.reconnectCount, prevReconnects + 1);
         assert.equal(afterDiscQueue.connection.lastDisconnectReason, afterDiscStatus.extension.lastDisconnectReason);
         assert.equal(JSON.stringify(afterDiscQueue).includes(pairInfo.secret), false);
+    });
+
+    it('v0.8.3 persists direct browser leases, defaults comments to no replies/single output, and exposes archive_manifest dryRun/task boundaries', async () => {
+        await call('unpair', {}, { home: homeDir });
+        const pairInfo = await call('pair', {}, { home: homeDir });
+        const ext = pairInfo.extensionId ?? EXT_B;
+        const { ws } = await connectAndAuth(daemon.wsPort, `chrome-extension://${ext}`, pairInfo.secret);
+        let releaseComments!: () => void;
+        const commentsGate = new Promise<void>(resolve => { releaseComments = resolve; });
+        let commentsEntered!: () => void;
+        const entered = new Promise<void>(resolve => { commentsEntered = resolve; });
+        ws.on('message', raw => {
+            const msg = JSON.parse(raw.toString()) as FromService;
+            if (msg.type === 'comments') {
+                commentsEntered();
+                void commentsGate.then(() => {
+                    const frame = {
+                        type: 'comment_chunk', requestId: msg.requestId, taskId: msg.taskId,
+                        platform: msg.platform, expectedId: msg.expectedId, generation: msg.generation,
+                        tabId: -1,
+                        id: msg.expectedId, title: 'Direct comments', author: 'Tester', comments: [],
+                        done: true, truncated: false,
+                    } as const;
+                    const checked = fromChromeSchema.safeParse(frame);
+                    assert.equal(checked.success, true, checked.success ? undefined : JSON.stringify(checked.error.issues));
+                    ws.send(JSON.stringify(frame));
+                });
+            }
+        });
+
+        const extractPromise = call('extract_comments', {
+            url: 'https://www.douyin.com/video/7123456789012345678',
+            agentId: 'agent-direct', owner: 'owner:direct',
+        }, { home: homeDir });
+        await entered;
+        const busy = await call('get_queue', {}, { home: homeDir });
+        assert.equal(busy.browserLease.locked, true);
+        assert.equal(busy.browserLease.holderKind, 'extract_comments');
+        assert.equal(busy.browserLease.agentId, 'agent-direct');
+        assert.equal(busy.browserLease.owner, 'owner:direct');
+        assert.equal(busy.directBrowserRequest.holderKind, 'extract_comments');
+        releaseComments();
+        const extracted = await extractPromise;
+        assert.equal(extracted.includeReplies, false);
+        assert.equal(extracted.outputAlias, 'single');
+        const idle = await call('get_queue', {}, { home: homeDir });
+        assert.equal(idle.browserLease.locked, false);
+        assert.equal(idle.directBrowserRequest, null);
+        ws.close();
+
+        // The finally path must release the same persistent lease after a browser error.
+        await call('unpair', {}, { home: homeDir });
+        const errorPair = await call('pair', {}, { home: homeDir });
+        const errorExt = errorPair.extensionId ?? EXT_B;
+        const { ws: errorWs } = await connectAndAuth(daemon.wsPort, `chrome-extension://${errorExt}`, errorPair.secret);
+        errorWs.on('message', raw => {
+            const msg = JSON.parse(raw.toString()) as FromService;
+            if (msg.type === 'comments') {
+                errorWs.send(JSON.stringify({
+                    type: 'error', requestId: msg.requestId, taskId: msg.taskId,
+                    platform: msg.platform, expectedId: msg.expectedId, generation: msg.generation,
+                    tabId: -1, reason: 'offline',
+                }));
+            }
+        });
+        await assert.rejects(
+            () => call('extract_comments', {url: 'https://www.douyin.com/video/7123456789012345678'}, {home: homeDir}),
+        );
+        const afterBrowserError = await call('get_queue', {}, {home: homeDir});
+        assert.equal(afterBrowserError.browserLease.locked, false);
+        assert.equal(afterBrowserError.directBrowserRequest, null);
+        errorWs.close();
+
+        const commentInput = path.join(path.join(tmpDir, 'out-single'), '评论区', 'direct.json');
+        await fsp.mkdir(path.dirname(commentInput), { recursive: true });
+        await fsp.writeFile(commentInput, JSON.stringify({ platform: 'dy', workId: '7123456789012345678', title: 'T', author: 'A', comments: [] }));
+        await fsp.writeFile(path.join(homeDir, 'config.json'), JSON.stringify({
+            inputs: [inputRoot], outputs: { default: outputDir, single: path.join(tmpDir, 'out-single') },
+            feishuTargets: ['tbl_allowed'], port: 0,
+        }));
+        const syncDry = await call('sync_comments_feishu', { input: commentInput, targetId: 'tbl_allowed', dryRun: true }, { home: homeDir });
+        assert.equal(syncDry.dryRun, true);
+        assert.equal(syncDry.targetAllowlisted, true);
+        await assert.rejects(
+            () => call('sync_comments_feishu', { input: commentInput, targetId: 'tbl_denied', dryRun: true }, { home: homeDir }),
+            (err: { code?: string }) => err.code === 'unauthorized_target',
+        );
+
+        const manifest = await call('create_archive_manifest', {
+            output: 'single',
+            urls: [
+                'https://www.douyin.com/video/7123456789012345678',
+                'https://www.douyin.com/video/7123456789012345679',
+            ],
+        }, { home: homeDir });
+        const manifestPayload = JSON.parse(await fsp.readFile(manifest.files.json, 'utf8'));
+        manifestPayload.entries[1].contentType = 'image';
+        await fsp.writeFile(manifest.files.json, JSON.stringify(manifestPayload, null, 2));
+        const dryManifest = await call('archive_manifest', { manifestId: manifest.manifestId, dryRun: true, output: 'default' }, { home: homeDir });
+        assert.equal(dryManifest.dryRun, true);
+        assert.equal(dryManifest.executableRows, 1);
+        assert.equal(dryManifest.skipped_non_video, 1);
+        const submitted = await call('archive_manifest', { manifestId: manifest.manifestId, output: 'default', agentId: 'manifest-agent' }, { home: homeDir });
+        assert.equal(typeof submitted.taskId, 'string');
+        assert.equal(daemon.store.getItems(submitted.taskId).length, 1);
+        assert.equal(daemon.store.getTask(submitted.taskId)?.kind, 'archive_manifest');
+        await call('cancel_task', { taskId: submitted.taskId, reason: 'test_cleanup' }, { home: homeDir });
+
     });
 
     it('enforces directory isolation, symlink escape rejection, default-deny aliases, and secret redaction', async () => {

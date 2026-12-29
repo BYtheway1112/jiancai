@@ -5,7 +5,7 @@ import type { Method } from '../contracts/index.js';
 import { safeError } from '../service/security.js';
 import { methodSchemas as ToolSchemas } from '../service/schemas.js';
 
-export const CLI_VERSION = '0.8.2';
+export const CLI_VERSION = '0.8.3';
 
 export interface CliBridgeDeps {
     call(method: Method, args: Record<string, unknown>): Promise<any>;
@@ -43,14 +43,14 @@ const HELP_TEXT = `简采本机归档 CLI (jiancai v${CLI_VERSION})
     --url <链接>                 作品链接或分享文本
     --source-ref <别名>          config.json 中已登记的来源引用
     --expected-id <ID>           预期作品 ID
-    --output <别名>              输出批次目录别名（默认 default）
+    --output <别名>              输出目录别名（省略时优先 single）
     --agent-id <ID>              可选，提交来源 Agent 标识
     --owner <所有者>             可选，任务所有者标识
-  comments <url> [选项]         提取作品评论文字并保存 JSON/CSV/Markdown
+  comments <url> [选项]         提取作品评论文字并保存 JSON/CSV
     --limit <条数>               最多提取的评论数（默认 1000）
-    --no-replies                 不提取回复评论
+    --no-replies                 不提取回复评论（默认不提取）
     --expected-id <ID>           预期作品 ID
-    --output <别名>              输出目录别名（默认 default）
+    --output <别名>              输出目录别名（省略时优先 single）
     --agent-id <ID>              可选，来源 Agent 标识
     --owner <所有者>             可选，所有者标识
   archive --input <文件> [选项]  批量归档 Excel 清单中的小红书/抖音视频
@@ -61,6 +61,12 @@ const HELP_TEXT = `简采本机归档 CLI (jiancai v${CLI_VERSION})
     --dry-run                    只读预检，不发媒体请求、不建任务
     --agent-id <ID>              可选，提交来源 Agent 标识
     --owner <所有者>             可选，任务所有者标识
+  archive-manifest <manifestId> [选项]  用户确认后执行归档清单中的视频
+    --indices <1,2-4>            可选，指定清单 1-based 条目
+    --rows <1,2-4>               可选，--indices 的兼容别名
+    --content-type <video|image> 默认只处理视频，图片计入 skipped_non_video
+    --output <别名>              输出批次目录别名（默认 default）
+    --dry-run                    只读预检，不建任务、不下载
   task <taskId> [选项]           查询任务进度与计数
     --since <修订号>             等待修订号变化
     --wait <毫秒>                长轮询等待时间（毫秒）
@@ -312,6 +318,51 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
                 throw new CliUsageError(validated.error.issues[0]?.message || 'archive 参数校验失败');
             }
             return { kind: 'rpc', method: 'archive_excel', args: validated.data, json };
+        }
+
+        case 'archive-manifest': {
+            const payload: Record<string, unknown> = {};
+            const indices: number[] = [];
+            for (let i = 0; i < rest.length; i++) {
+                const tok = rest[i];
+                if (tok === '--indices' || tok.startsWith('--indices=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--indices');
+                    indices.push(...parseRowList(value));
+                    i = nextIndex;
+                } else if (tok === '--rows' || tok.startsWith('--rows=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--rows');
+                    indices.push(...parseRowList(value));
+                    i = nextIndex;
+                } else if (tok === '--content-type' || tok.startsWith('--content-type=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--content-type');
+                    payload.contentType = value;
+                    i = nextIndex;
+                } else if (tok === '--output' || tok.startsWith('--output=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--output');
+                    payload.output = value;
+                    i = nextIndex;
+                } else if (tok === '--dry-run') {
+                    payload.dryRun = true;
+                } else if (tok === '--agent-id' || tok.startsWith('--agent-id=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--agent-id');
+                    payload.agentId = value;
+                    i = nextIndex;
+                } else if (tok === '--owner' || tok.startsWith('--owner=')) {
+                    const { value, nextIndex } = extractOption(rest, i, '--owner');
+                    payload.owner = value;
+                    i = nextIndex;
+                } else if (tok.startsWith('-')) {
+                    throw new CliUsageError('archive-manifest 包含不支持的选项');
+                } else if (!payload.manifestId) {
+                    payload.manifestId = tok;
+                } else {
+                    throw new CliUsageError('archive-manifest 包含多余的位置参数');
+                }
+            }
+            if (indices.length) payload.indices = [...new Set(indices)];
+            const validated = ToolSchemas.archive_manifest.safeParse(payload);
+            if (!validated.success) throw new CliUsageError(validated.error.issues[0]?.message || 'archive-manifest 参数校验失败');
+            return { kind: 'rpc', method: 'archive_manifest', args: validated.data, json };
         }
 
         case 'task': {
