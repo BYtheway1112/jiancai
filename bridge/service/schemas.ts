@@ -234,6 +234,8 @@ export const discoverArchiveManifestArgsSchema = z.object({
     fromWorkUrl: z.string().trim().min(1).max(4096).optional(),
     scope: z.enum(['creator', 'collection']).optional(),
     kind: z.enum(['creator', 'collection', 'series', 'mixed']).optional(),
+    mixId: z.string().trim().min(1).max(128).optional(),
+    collectionId: z.string().trim().min(1).max(128).optional(),
     limit: z.number().int().positive().max(5000).optional(),
     since: z.number().int().nonnegative().optional(),
     until: z.number().int().nonnegative().optional(),

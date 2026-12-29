@@ -593,6 +593,7 @@ export function isAllowedPageUrl(raw: string, platform?: Platform): boolean {
             if (/^\/note\/\d{10,30}\/?$/.test(pathname)) return true;
             if (/^\/user\/[A-Za-z0-9_-]{1,128}\/?$/.test(pathname)) return true;
             if (/^\/(?:collection|mix|series)\/[A-Za-z0-9_-]{1,128}\/?$/.test(pathname)) return true;
+            if (/^\/mix\/detail\/[A-Za-z0-9_-]{1,128}\/?$/.test(pathname)) return true;
         }
     }
     return false;

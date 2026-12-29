@@ -392,8 +392,8 @@ function discoverText(post: any): string {
         .filter(Boolean).join(' ');
 }
 
-async function discoverPosts(platform: Platform, data: {page: string; kind: 'creator'|'collection'|'series'|'mixed'; limit: number; since?: number; until?: number; afterWorkId?: string; beforeWorkId?: string; keyword?: string; excludeIds?: string[]; keywords?: string[]; contentType?: 'video'|'image'|'all'}): Promise<DiscoverReadResult> {
-    const sourcePage = location.href;
+async function discoverPosts(platform: Platform, data: {page: string; sourcePage?: string; mixId?: string; kind: 'creator'|'collection'|'series'|'mixed'; limit: number; since?: number; until?: number; afterWorkId?: string; beforeWorkId?: string; keyword?: string; excludeIds?: string[]; keywords?: string[]; contentType?: 'video'|'image'|'all'}): Promise<DiscoverReadResult> {
+    const sourcePage = data.sourcePage || location.href;
     const entries: DiscoverEntry[] = [];
     const seen = new Set<string>();
     const max = Math.max(1, Math.min(5000, Math.floor(data.limit)));
@@ -444,7 +444,7 @@ async function discoverPosts(platform: Platform, data: {page: string; kind: 'cre
     let pages = 1;
     if (collection) {
         if (platform !== 'dy') throw new Error('合集或系列发现目前仅支持抖音');
-        let mixId = new URL(location.href).pathname.match(/\/(?:collection|mix|series)\/(\d+)/)?.[1];
+        let mixId = data.mixId || new URL(location.href).pathname.match(/\/(?:collection|mix\/detail|mix|series)\/([^/?#]+)/)?.[1];
         if (!mixId && current?.kind === 'post') mixId = String((await awemeDetail(current.id)).aweme_detail?.mix_info?.mix_id || '');
         if (!mixId) throw new Error('当前页面没有取得抖音合集或系列标识');
         let count = 0;
@@ -513,6 +513,8 @@ export function registerArchiveReader(platform: Platform) {
         if (blocked) return {reason: blocked};
         return await discoverPosts(platform, {
             page: String(data.page),
+            sourcePage: typeof data.sourcePage === 'string' ? data.sourcePage : undefined,
+            mixId: typeof data.mixId === 'string' ? data.mixId : undefined,
             kind: data.kind || 'mixed',
             limit: Number(data.limit || 20),
             since: data.since,

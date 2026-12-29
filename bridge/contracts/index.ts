@@ -43,7 +43,7 @@ export type ToolArgs = {
     preview_archive_rule: {rule?: string; template?: string; platform?: Platform; author?: string; title?: string; workId?: string; date?: string; kind?: string; tag?: string};
     export_obsidian: {input: string; output?: string; rule?: string; tag?: string; includeComments?: boolean; agentId?: string; owner?: string};
     create_archive_manifest: {urls: string[]; output?: string; kind?: 'creator'|'collection'|'series'|'mixed'; title?: string; author?: string; agentId?: string; owner?: string};
-    discover_archive_manifest: ({url: string; fromWorkUrl?: string} | {url?: string; fromWorkUrl: string}) & { scope?: 'creator'|'collection'; kind?: 'creator'|'collection'|'series'|'mixed'; limit?: number; since?: number; until?: number; afterWorkId?: string; beforeWorkId?: string; keyword?: string; keywords?: string[]; excludeIds?: string[]; contentType?: 'video'|'image'|'all'; output?: string; agentId?: string; owner?: string};
+    discover_archive_manifest: ({url: string; fromWorkUrl?: string} | {url?: string; fromWorkUrl: string}) & { scope?: 'creator'|'collection'; kind?: 'creator'|'collection'|'series'|'mixed'; mixId?: string; collectionId?: string; limit?: number; since?: number; until?: number; afterWorkId?: string; beforeWorkId?: string; keyword?: string; keywords?: string[]; excludeIds?: string[]; contentType?: 'video'|'image'|'all'; output?: string; agentId?: string; owner?: string};
     sync_comments_feishu: {input: string; targetId: string; mode?: 'summary'|'selected'|'files'; maxComments?: number; uploadFiles?: boolean; dryRun?: boolean; agentId?: string; owner?: string};
 };
 export type Method = keyof ToolArgs | 'stop' | 'pair' | 'unpair';
@@ -91,7 +91,7 @@ export type FromService =
     | {type:'ready'|'pong'}
     | Resolve
     | (Binding & {type:'comments'; page:string; limit:number; includeReplies:boolean})
-    | (DiscoverBinding & {type:'discover'; page:string; kind:'creator'|'collection'|'series'|'mixed'; limit:number; since?:number; until?:number; afterWorkId?:string; beforeWorkId?:string; keyword?:string; excludeIds?:string[]; keywords?:string[]; contentType?:'video'|'image'|'all'})
+    | (DiscoverBinding & {type:'discover'; page:string; sourcePage?:string; mixId?:string; kind:'creator'|'collection'|'series'|'mixed'; limit:number; since?:number; until?:number; afterWorkId?:string; beforeWorkId?:string; keyword?:string; excludeIds?:string[]; keywords?:string[]; contentType?:'video'|'image'|'all'})
     | (DiscoverBinding & {type:'sync_comments'; targetId:string; mode:'summary'|'selected'|'files'; uploadFiles:boolean; payload:CommentSyncPayload})
     | (Bound & {type:'fetch'; index:number})
     | ((Binding | DiscoverBinding) & {type:'release'});

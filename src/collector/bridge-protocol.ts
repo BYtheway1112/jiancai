@@ -75,6 +75,15 @@ export function classifyTabOwnership(
     return { ok: true };
 }
 
+export function sameDiscoveryPage(expectedPage: string, candidatePage?: string): boolean {
+    if (!candidatePage) return false;
+    try {
+        const expected = new URL(expectedPage);
+        const actual = new URL(candidatePage);
+        return expected.protocol === actual.protocol && expected.hostname === actual.hostname && expected.pathname === actual.pathname;
+    } catch { return false; }
+}
+
 export function backoffDelay(attempt: number, baseMs = 1000, maxMs = 20000): number {
     const exp = Math.min(Math.max(0, Math.floor(attempt)), 10);
     return Math.min(maxMs, baseMs * 2 ** exp);
@@ -159,7 +168,7 @@ export interface BridgeEnv {
     };
     readPage(tabId: number, id: string): Promise<PageReadResult | undefined>;
     readComments?(tabId: number, id: string, page: string, limit: number, includeReplies: boolean): Promise<CommentReadResult | {reason: Failure} | undefined>;
-    readDiscover?(tabId: number, page: string, kind: DiscoverRequest['kind'], limit: number, since?: number, until?: number, afterWorkId?: string, beforeWorkId?: string, keyword?: string, excludeIds?: string[], keywords?: string[], contentType?: 'video'|'image'|'all'): Promise<DiscoverReadResult | {reason: Failure} | undefined>;
+    readDiscover?(tabId: number, page: string, kind: DiscoverRequest['kind'], limit: number, since?: number, until?: number, afterWorkId?: string, beforeWorkId?: string, keyword?: string, excludeIds?: string[], keywords?: string[], contentType?: 'video'|'image'|'all', mixId?: string, sourcePage?: string): Promise<DiscoverReadResult | {reason: Failure} | undefined>;
     syncComments?(data: Extract<FromService, {type:'sync_comments'}>): Promise<Record<string, unknown>>;
     pollIntervalMs?: number;
     maxPollRounds?: number;
@@ -234,14 +243,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
             if (this.request.type !== 'discover') return classifyTabOwnership(this.request.platform, this.id, tab, this.allowActiveTab());
             if (!tab) return {ok: false as const, reason: 'tab_taken' as const, detail: 'tab_closed' as const};
             if (tab.active && !this.allowActiveTab()) return {ok: false as const, reason: 'tab_taken' as const, detail: 'user_activated' as const};
-            const samePage = (candidate?: string) => {
-                if (!candidate) return false;
-                try {
-                    const expected = new URL(this.request.page);
-                    const actual = new URL(candidate);
-                    return expected.protocol === actual.protocol && expected.hostname === actual.hostname && expected.pathname === actual.pathname;
-                } catch { return false; }
-            };
+            const samePage = (candidate?: string) => sameDiscoveryPage(this.request.page, candidate);
             if (tab.pendingUrl && !samePage(tab.pendingUrl)) {
                 const barrier = classifyUrlBarrier(tab.pendingUrl);
                 return barrier ? {ok: false as const, reason: barrier} : {ok: false as const, reason: 'tab_taken' as const, detail: 'tab_navigated' as const};
@@ -428,7 +430,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
                 }
                 if (this.request.type === 'discover') {
                     const result = env.readDiscover
-                        ? await env.readDiscover(this.tab, this.request.page, this.request.kind, this.request.limit, this.request.since, this.request.until, this.request.afterWorkId, this.request.beforeWorkId, this.request.keyword, this.request.excludeIds, this.request.keywords, this.request.contentType).catch(() => undefined)
+                        ? await env.readDiscover(this.tab, this.request.page, this.request.kind, this.request.limit, this.request.since, this.request.until, this.request.afterWorkId, this.request.beforeWorkId, this.request.keyword, this.request.excludeIds, this.request.keywords, this.request.contentType, this.request.mixId, this.request.sourcePage).catch(() => undefined)
                         : undefined;
                     if (work !== this || this.disposed) return;
                     if (this.refreshVersion !== versionBefore) continue;

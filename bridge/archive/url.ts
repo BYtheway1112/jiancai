@@ -111,6 +111,24 @@ export function parsePlatformPageUrl(rawUrl: string): ParsedPageUrl | undefined 
     return undefined;
 }
 
+/** Extract a Douyin mix identifier without treating the mix page as a work page. */
+export function douyinMixIdFromUrl(rawUrl: string): string | undefined {
+    const parsed = parseSafeHttpUrl(rawUrl);
+    if (!parsed) return undefined;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'www.douyin.com' && host !== 'douyin.com' && host !== 'www.iesdouyin.com') return undefined;
+    return parsed.pathname.match(/^\/(?:collection|mix\/detail|mix|series)\/([^/?#]+)\/?$/i)?.[1];
+}
+
+export function douyinCollectionUrl(mixId: string): string {
+    return `https://www.douyin.com/collection/${encodeURIComponent(mixId)}`;
+}
+
+/** The current Web client can use this same-origin route as a stable mix carrier. */
+export function douyinCollectionCarrierUrl(mixId: string): string {
+    return `https://www.douyin.com/mix/detail/${encodeURIComponent(mixId)}`;
+}
+
 /**
  * Validate a direct media CDN URL strictly against approved domains:
  * https only, xhscdn.com / douyinvod.com (and subdomains), no credentials, no unusual ports.

@@ -66,8 +66,8 @@ const runtime = createBridgeRuntime({
     readComments(tabId, id, page, limit, includeReplies) {
         return sendMessage('archiveComments', {id, page, limit, includeReplies}, tabId);
     },
-    readDiscover(tabId, page, kind, limit, since, until, afterWorkId, beforeWorkId, keyword, excludeIds, keywords, contentType) {
-        return sendMessage('archiveDiscover', {page, kind, limit, since, until, afterWorkId, beforeWorkId, keyword, excludeIds, keywords, contentType: contentType === 'all' ? undefined : contentType}, tabId);
+    readDiscover(tabId, page, kind, limit, since, until, afterWorkId, beforeWorkId, keyword, excludeIds, keywords, contentType, mixId, sourcePage) {
+        return sendMessage('archiveDiscover', {page, sourcePage, mixId, kind, limit, since, until, afterWorkId, beforeWorkId, keyword, excludeIds, keywords, contentType: contentType === 'all' ? undefined : contentType}, tabId);
     },
     async syncComments(command) {
         const stored = (await browser.storage.local.get(['credentials', 'targets']));

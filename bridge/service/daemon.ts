@@ -46,7 +46,7 @@ import {
     type PairingState,
 } from './security.js';
 import { ChromeBridgeServer } from './ws.js';
-import { sanitizedPageUrl, extractUrlFromText, parsePlatformPageUrl } from '../archive/url.js';
+import { sanitizedPageUrl, extractUrlFromText, parsePlatformPageUrl, douyinCollectionCarrierUrl, douyinCollectionUrl, douyinMixIdFromUrl } from '../archive/url.js';
 import { ensureSafeRoot } from '../archive/index.js';
 import {
     ensureAuthorizedDirectory,
@@ -981,22 +981,27 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
             const row = work ? await parseSourceWithShortLink(await getArchive(), raw, undefined, options.fetchFn) : undefined;
             if (row && (!row.id || !row.page)) throw new BridgeError('unsupported', '无法识别作品链接');
             const platform: Platform = row?.platform ?? (isAllowedPageUrl(url, 'xhs') ? 'xhs' : 'dy');
-            const wantsCollection = args.scope === 'collection' || (!args.scope && (args.kind === 'collection' || args.kind === 'series'));
+            const requestedMixId = typeof args.mixId === 'string' ? args.mixId
+                : typeof args.collectionId === 'string' ? args.collectionId
+                    : douyinMixIdFromUrl(url);
+            const directCollection = !row && platform === 'dy' && Boolean(requestedMixId);
+            const wantsCollection = args.scope === 'collection' || (!args.scope && (args.kind === 'collection' || args.kind === 'series' || directCollection));
             const kind = wantsCollection ? (args.kind === 'series' ? 'series' : 'collection')
-                : !row && !args.scope && platform === 'dy' && isAllowedPageUrl(url, platform) && /^\/(?:collection|mix|series)\//.test(new URL(url).pathname)
-                    ? 'collection' : 'creator';
+                : 'creator';
             const requireList = (page: string) => {
                 if (isAllowedPageUrl(page, platform)) {
                     const target = new URL(page);
                     const valid = kind === 'creator'
                         ? platform === 'xhs' ? /^\/user\/profile\/[\da-f]{24}\/?$/i.test(target.pathname)
                             : /^\/user\/MS4w[\w-]+\/?$/.test(target.pathname) && !target.searchParams.has('modal_id')
-                        : platform === 'dy' && /^\/(?:collection|mix|series)\/\d+\/?$/.test(target.pathname);
+                        : platform === 'dy' && (
+                            /^\/user\/MS4w[\w-]+\/?$/.test(target.pathname) && !target.searchParams.has('modal_id') ||
+                            /^\/(?:collection|mix(?:\/detail)?|series)\/[A-Za-z0-9_-]+\/?$/i.test(target.pathname)
+                        );
                     if (valid) return page;
                 }
                 throw new BridgeError('invalid_page', '需要有效的作者主页、合集或系列 URL');
             };
-            if (!row) requireList(url);
             const config = await getConfig();
             const outputAlias = typeof args.output === 'string' ? args.output : defaultOutputAlias(config, 'single');
             const taskId = `discover-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
@@ -1008,14 +1013,30 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                 owner: typeof args.owner === 'string' ? args.owner : undefined,
             }, async () => {
                 let page = url;
+                let mixId = requestedMixId;
+                let sourcePage = url;
                 if (row?.id && row.page) {
                     const metadata = await chrome!.inspectWork({taskId: `${taskId}-inspect`, platform, expectedId: row.id, page: row.page, signal});
-                    const target = wantsCollection ? metadata.collection?.url : metadata.author.profileUrl;
-                    if (!target) throw new BridgeError('metadata_unavailable', wantsCollection ? '作品未返回可用合集链接' : '作品未返回可用作者主页链接');
-                    page = target;
+                    if (wantsCollection) {
+                        mixId = metadata.collection?.id || mixId;
+                        if (!mixId) throw new BridgeError('metadata_unavailable', '作品未返回可用合集标识');
+                        sourcePage = metadata.collection?.url || douyinCollectionUrl(mixId);
+                        const authorPage = metadata.author.profileUrl;
+                        page = authorPage && isAllowedPageUrl(authorPage, 'dy')
+                            ? authorPage
+                            : douyinCollectionCarrierUrl(mixId);
+                    } else {
+                        const target = metadata.author.profileUrl;
+                        if (!target) throw new BridgeError('metadata_unavailable', '作品未返回可用作者主页链接');
+                        page = target;
+                    }
+                } else if (wantsCollection) {
+                    if (platform !== 'dy' || !mixId) throw new BridgeError('metadata_unavailable', '需要可识别的抖音合集标识');
+                    sourcePage = douyinCollectionUrl(mixId);
+                    page = douyinCollectionCarrierUrl(mixId);
                 }
                 return chrome!.discoverArchive({
-                    taskId, platform, page: requireList(page), kind, signal,
+                    taskId, platform, page: requireList(page), ...(wantsCollection ? {mixId, sourcePage} : {}), kind, signal,
                     limit: typeof args.limit === 'number' ? args.limit : 20,
                     ...(typeof args.since === 'number' ? {since: args.since} : {}),
                     ...(typeof args.until === 'number' ? {until: args.until} : {}),

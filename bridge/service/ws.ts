@@ -108,6 +108,44 @@ type ActiveSync = {
     reject: (err: Error) => void;
 };
 
+export type DiscoverArchiveParams = {
+    taskId: string;
+    platform: Platform;
+    page: string;
+    sourcePage?: string;
+    mixId?: string;
+    kind: 'creator'|'collection'|'series'|'mixed';
+    limit: number;
+    since?: number;
+    until?: number;
+    afterWorkId?: string;
+    beforeWorkId?: string;
+    keyword?: string;
+    excludeIds?: string[];
+    keywords?: string[];
+    contentType?: 'video'|'image';
+};
+
+export function buildDiscoverMessage(binding: DiscoverBinding, params: Omit<DiscoverArchiveParams, 'taskId'|'platform'>): Extract<FromService, {type:'discover'}> {
+    return {
+        ...binding,
+        type: 'discover',
+        page: params.page,
+        ...(params.sourcePage ? {sourcePage: params.sourcePage} : {}),
+        ...(params.mixId ? {mixId: params.mixId} : {}),
+        kind: params.kind,
+        limit: Math.max(1, Math.min(5000, Math.floor(params.limit))),
+        ...(params.since !== undefined ? {since: params.since} : {}),
+        ...(params.until !== undefined ? {until: params.until} : {}),
+        ...(params.afterWorkId ? {afterWorkId: params.afterWorkId} : {}),
+        ...(params.beforeWorkId ? {beforeWorkId: params.beforeWorkId} : {}),
+        ...(params.keyword ? {keyword: params.keyword} : {}),
+        ...(params.excludeIds?.length ? {excludeIds: params.excludeIds.slice(0, 5000)} : {}),
+        ...(params.keywords?.length ? {keywords: params.keywords.slice(0, 32)} : {}),
+        ...(params.contentType ? {contentType: params.contentType} : {}),
+    };
+}
+
 type ActiveFetch = {
     binding: Binding;
     tabId: number;
@@ -902,22 +940,7 @@ export class ChromeBridgeServer extends EventEmitter {
         }
     }
 
-    async discoverArchive(params: {
-        taskId: string;
-        platform: Platform;
-        page: string;
-        signal?: AbortSignal;
-        kind: 'creator'|'collection'|'series'|'mixed';
-        limit: number;
-        since?: number;
-        until?: number;
-        afterWorkId?: string;
-        beforeWorkId?: string;
-        keyword?: string;
-        excludeIds?: string[];
-        keywords?: string[];
-        contentType?: 'video'|'image';
-    }): Promise<DiscoverReadResult> {
+    async discoverArchive(params: DiscoverArchiveParams & {signal?: AbortSignal}): Promise<DiscoverReadResult> {
         params.signal?.throwIfAborted();
         if (!isAllowedPageUrl(params.page, params.platform)) {
             throw new BridgeError('invalid_page', 'Discovery URL is outside allowed platform boundaries');
@@ -955,21 +978,7 @@ export class ChromeBridgeServer extends EventEmitter {
                     resolve,
                     reject,
                 };
-                this.sendJson(ws, {
-                    ...binding,
-                    type: 'discover',
-                    page: params.page,
-                    kind: params.kind,
-                    limit: Math.max(1, Math.min(5000, Math.floor(params.limit))),
-                    ...(params.since !== undefined ? {since: params.since} : {}),
-                    ...(params.until !== undefined ? {until: params.until} : {}),
-                    ...(params.afterWorkId ? {afterWorkId: params.afterWorkId} : {}),
-                    ...(params.beforeWorkId ? {beforeWorkId: params.beforeWorkId} : {}),
-                    ...(params.keyword ? {keyword: params.keyword} : {}),
-                    ...(params.excludeIds?.length ? {excludeIds: params.excludeIds.slice(0, 5000)} : {}),
-                    ...(params.keywords?.length ? {keywords: params.keywords.slice(0, 32)} : {}),
-                    ...(params.contentType ? {contentType: params.contentType} : {}),
-                });
+                this.sendJson(ws, buildDiscoverMessage(binding, params));
             });
         } finally {
             params.signal?.removeEventListener('abort', cancel);
