@@ -9,9 +9,9 @@
 面向创作者、策划、研究人员与内容团队的 Chrome 扩展。<br>
 不用一张张截图、也不用手动复制链接和文案——在原帖点一下，图片、图集、视频、完整出处和评论区干货一起留下来，想用的时候直接翻出来。
 
-**当前源码与本机 Bridge `v0.9.0`** · 最新公开发行包 `v0.8.3` · 桌面版 Chrome 扩展 · 本地保存 · 无需注册 · GPL-3.0 免费开源
+**当前源码与本机 Bridge `v0.9.0`** · 最新公开发行包 `v0.9.0` · 桌面版 Chrome 扩展 · 本地保存 · 无需注册 · GPL-3.0 免费开源
 
-**[下载最新公开发行版 · v0.8.3](https://github.com/BYtheway1112/jiancai/releases/download/v0.8.3/jiancai-chrome-0.8.3.zip)**　·　[查看 v0.8.3 发行版](https://github.com/BYtheway1112/jiancai/releases/tag/v0.8.3)　·　[从源码体验 v0.9.0](#4-从源码构建)
+**[下载最新公开发行版 · v0.9.0](https://github.com/BYtheway1112/jiancai/releases/download/v0.9.0/jiancai-chrome-0.9.0.zip)**　·　[查看 v0.9.0 发行版](https://github.com/BYtheway1112/jiancai/releases/tag/v0.9.0)　·　[从源码构建](#4-从源码构建)
 
 [为什么用简采](#为什么用简采) · [用简采能做什么](#用简采能做什么) · [新版升级亮点](#新版升级亮点) · [怎么使用](#怎么使用) · [产品亮点](#产品亮点) · [快速安装](#快速安装) · [进阶能力](#进阶能力与开发者文档)
 
@@ -73,7 +73,7 @@
 
 ## 新版升级亮点
 
-当前仓库源码与本机 Bridge 已更新至 **`v0.9.0`**（GitHub Releases 最新公开发行包仍为 `v0.8.3`，如需抢先使用以下新能力可按下方步骤[从源码构建](#4-从源码构建)）：
+当前仓库源码与本机 Bridge 已更新至 **`v0.9.0`**，GitHub Releases 也已提供对应的公开发行包。
 
 - **先看清再下载的作品元数据读取**：直接读取小红书与抖音作品的正文、话题、发布时间、作者主页、抖音 `secUid` 和合集信息，先确认内容与出处再归档。
 - **小红书与抖音图集可靠归档**：下载图集时逐张校验真实图片格式，防止错存损坏文件或网页，并默认将 WebP 转为常见软件都能直接打开的 PNG。
@@ -139,13 +139,11 @@
 
 ## 快速安装
 
-> **版本说明**：当前仓库源码与本机 Bridge 版本为 **`v0.9.0`**；GitHub Releases 上最新公开发行包仍为 **`v0.8.3`**（暂未发布 `v0.9.0` 预构建压缩包）。
-> - 想**开箱即用**：直接下载下方 `v0.8.3` 公开发行包即可。
-> - 想**立即体验 `v0.9.0` 全部新能力**：请按下方 [从源码构建](#4-从源码构建) 在本地编译并加载。
+> **版本说明**：当前仓库源码、本机 Bridge 和 GitHub 最新公开发行包均为 **`v0.9.0`**。
 
-### 安装最新公开发行版（`v0.8.3`）
+### 安装最新公开发行版（`v0.9.0`）
 
-1. 下载当前稳定公开发行包 **[jiancai-chrome-0.8.3.zip](https://github.com/BYtheway1112/jiancai/releases/download/v0.8.3/jiancai-chrome-0.8.3.zip)**（[查看 v0.8.3 发行版](https://github.com/BYtheway1112/jiancai/releases/tag/v0.8.3)），解压到本地固定文件夹（例如 `简采-Chrome`）。
+1. 下载当前稳定公开发行包 **[jiancai-chrome-0.9.0.zip](https://github.com/BYtheway1112/jiancai/releases/download/v0.9.0/jiancai-chrome-0.9.0.zip)**（[查看 v0.9.0 发行版](https://github.com/BYtheway1112/jiancai/releases/tag/v0.9.0)），解压到本地固定文件夹（例如 `简采-Chrome`）。
 2. 在桌面版 Chrome 打开 `chrome://extensions/`，开启右上角 **开发者模式**，点击 **加载已解压的扩展程序**，选中刚才解压的文件夹。
 3. 刷新小红书或抖音作品页，页面左上角出现简采按钮即可开始使用。
 
@@ -159,9 +157,9 @@
 
 日常选图、下视频、收藏 Eagle、同步飞书、导出 Excel 与单帖评论导出仅需安装 Chrome 扩展即可完成。如果需要通过命令行、Excel 或追更清单批量归档、读取完整作品元数据、进行图集真图校验与 WebP 转 PNG、断网恢复与失败项重试、跨任务缓存复用、深度评论离线筛选，或让 AI 客户端调用 **26 个受控 MCP 工具**，可按需启用本机 **Jiancai Bridge**：
 
-- **源码版（`v0.9.0`，含 26 个 MCP 工具与全部新能力）**：请见下方 [从源码构建](#4-从源码构建)（需 Node.js `>= 22.14.0`，建议安装 FFmpeg / FFprobe）。
-- **最新公开发行运行包（`v0.8.3`）**：[jiancai-bridge-0.8.3.zip](https://github.com/BYtheway1112/jiancai/releases/download/v0.8.3/jiancai-bridge-0.8.3.zip)（需 Node.js `>= 22.14.0`，建议安装 FFmpeg / FFprobe）
-- **最新公开发行源码包（`v0.8.3`）**：[jiancai-source-0.8.3.zip](https://github.com/BYtheway1112/jiancai/releases/download/v0.8.3/jiancai-source-0.8.3.zip)
+- **源码版（`v0.9.0`，含 26 个 MCP 工具与全部新能力）**：可直接下载下方源码包，或按 [从源码构建](#4-从源码构建)（需 Node.js `>= 22.14.0`，建议安装 FFmpeg / FFprobe）。
+- **最新公开发行运行包（`v0.9.0`）**：[jiancai-bridge-0.9.0.zip](https://github.com/BYtheway1112/jiancai/releases/download/v0.9.0/jiancai-bridge-0.9.0.zip)（需 Node.js `>= 22.14.0`，建议安装 FFmpeg / FFprobe）
+- **最新公开发行源码包（`v0.9.0`）**：[jiancai-source-0.9.0.zip](https://github.com/BYtheway1112/jiancai/releases/download/v0.9.0/jiancai-source-0.9.0.zip)
 - **进阶亮点与可靠性**：
   - 支持任务中断恢复、图集与批量任务局部失败项重试（保留已成功文件），以及按作品跨任务复用已通过完整性检查的本地缓存。
   - 支持从单条作品直达创作者主页或抖音合集发现内容，并按 `afterWorkId`、`beforeWorkId`、关键词、时间、内容类型与已存在作品过滤。
