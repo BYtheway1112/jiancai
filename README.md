@@ -9,7 +9,7 @@
 面向创作者、策划、研究人员与内容团队的 Chrome 扩展。<br>
 不用一张张截图、也不用手动复制链接和文案——在原帖点一下，图片、图集、视频、完整出处和评论区干货一起留下来，想用的时候直接翻出来。
 
-**当前源码与本机 Bridge `v0.9.0`** · 最新公开发行包 `v0.9.0` · 桌面版 Chrome 扩展 · 本地保存 · 无需注册 · GPL-3.0 免费开源
+**当前源码与本机 Bridge `v0.9.0`** · 最新公开发行包 `v0.9.0` · 桌面版 Chrome 扩展 · 本地保存 · 无需注册
 
 **[下载最新公开发行版 · v0.9.0](https://github.com/BYtheway1112/jiancai/releases/download/v0.9.0/jiancai-chrome-0.9.0.zip)**　·　[查看 v0.9.0 发行版](https://github.com/BYtheway1112/jiancai/releases/tag/v0.9.0)　·　[从源码构建](#4-从源码构建)
 
