@@ -11,7 +11,7 @@ import type { Archive, Config, Entry, FromService, Media, Platform, Row } from '
 import { call } from './client.js';
 import { createDaemon, recoverablePageForEntry, shouldRetryRecoveredSource, type DaemonHandle } from './daemon.js';
 import { createMcpServer } from './mcp.js';
-import { fromChromeSchema } from './schemas.js';
+import { discoverArchiveManifestArgsSchema, fromChromeSchema } from './schemas.js';
 import { computeHmacProof, generateNonce, redactSecrets } from './security.js';
 
 const EXT_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -123,6 +123,12 @@ describe('bridge/service: WS auth, disconnect, IPC, MCP & security', () => {
     let outsideDir: string;
     let outputDir: string;
     let daemon: DaemonHandle;
+
+    it('v0.9.0 discovery accepts fromWorkUrl without url and rejects neither field', () => {
+        assert.equal(discoverArchiveManifestArgsSchema.safeParse({fromWorkUrl: 'https://v.douyin.com/abc', scope: 'creator'}).success, true);
+        assert.equal(discoverArchiveManifestArgsSchema.safeParse({url: 'https://www.xiaohongshu.com/explore/aaaaaaaaaaaaaaaaaaaaaaaa'}).success, true);
+        assert.equal(discoverArchiveManifestArgsSchema.safeParse({scope: 'creator'}).success, false);
+    });
 
     it('reconstructs only canonical platform pages for restart recovery', () => {
         assert.equal(recoverablePageForEntry('dy', '7123456789012345678'), 'https://www.douyin.com/video/7123456789012345678');

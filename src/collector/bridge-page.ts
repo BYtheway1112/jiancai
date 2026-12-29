@@ -1,3 +1,4 @@
+import {discoveryWindow} from './discovery-window';
 import {browser} from "wxt/browser";
 import type {CommentReadResult, CommentRecord, Failure, Platform} from '../../bridge/contracts';
 import {onMessage, sendMessage} from '../utils/messaging';
@@ -398,10 +399,17 @@ async function discoverPosts(platform: Platform, data: {page: string; kind: 'cre
     const max = Math.max(1, Math.min(5000, Math.floor(data.limit)));
     const keywords = [...(data.keywords || []), ...(data.keyword ? [data.keyword] : [])].map(value => value.toLocaleLowerCase()).filter(Boolean);
     const excluded = new Set((data.excludeIds || []).map(value => value.includes(':') ? value.split(':').pop()! : value));
-    let anchorSeen = !data.afterWorkId && !data.beforeWorkId;
-    let stopBeforeAnchor = false;
+    const current = context(platform);
+    const collection = data.kind === 'collection' || data.kind === 'series' ||
+        (data.kind === 'mixed' && platform === 'dy' && current?.kind === 'post');
+    const windowForId = discoveryWindow(collection ? 'oldest' : 'newest', data.afterWorkId, data.beforeWorkId);
+    const scanLimit = (collection ? data.afterWorkId : data.beforeWorkId) ? 5000 : Math.min(5000, max * 4);
+    let stopped = false;
     const pushPost = async (candidate: any) => {
-        if (entries.length >= max || stopBeforeAnchor) return;
+        // Anchors still count when details are unavailable or a filter would exclude them.
+        const action = windowForId(candidate.id);
+        if (action === 'stop') stopped = true;
+        if (action !== 'take') return;
         const post = await collect(candidate).catch(() => undefined);
         if (!post || seen.has(post.id)) return;
         const title = String(post.fields['笔记标题'] || post.fields['视频描述'] || '').split('\n')[0].trim();
@@ -412,14 +420,6 @@ async function discoverPosts(platform: Platform, data: {page: string; kind: 'cre
         const publishedAt = Number(post.fields['发布时间']);
         const searchable = `${title} ${discoverText(post)}`.toLocaleLowerCase();
         if (data.contentType && data.contentType !== 'all' && contentType !== data.contentType) return;
-        if (data.afterWorkId && !anchorSeen) {
-            if (post.id === data.afterWorkId) anchorSeen = true;
-            return;
-        }
-        if (data.beforeWorkId && post.id === data.beforeWorkId) {
-            stopBeforeAnchor = true;
-            return;
-        }
         if (Number.isFinite(data.since) && Number.isFinite(publishedAt) && publishedAt < Number(data.since)) return;
         if (Number.isFinite(data.until) && Number.isFinite(publishedAt) && publishedAt > Number(data.until)) return;
         if (keywords.length && !keywords.every(keyword => searchable.includes(keyword))) return;
@@ -435,15 +435,14 @@ async function discoverPosts(platform: Platform, data: {page: string; kind: 'cre
             sourcePage,
             ...(excluded.has(post.id) ? {status: 'skipped_existing' as const} : {}),
             desc: String(post.fields['笔记内容'] || post.fields['视频描述'] || ''),
-            hashtags: Array.isArray(post.fields['笔记话题']) ? post.fields['笔记话题'] as string[] : Array.isArray(post.fields['视频话题']) ? post.fields['视频话题'] as string[] : [],
+            hashtags: post.metadata?.hashtags ?? (Array.isArray(post.fields['笔记话题']) ? post.fields['笔记话题'] as string[] : Array.isArray(post.fields['视频话题']) ? post.fields['视频话题'] as string[] : []),
             mediaType: contentType === 'image' ? 'image_gallery' : 'video',
             ...(post.metadata ? {metadata: post.metadata} : {}),
         });
     };
 
-    const current = context(platform);
     let pages = 1;
-    if (data.kind === 'collection' || data.kind === 'series' || (data.kind === 'mixed' && platform === 'dy' && current?.kind === 'post')) {
+    if (collection) {
         if (platform !== 'dy') throw new Error('合集或系列发现目前仅支持抖音');
         let mixId = new URL(location.href).pathname.match(/\/(?:collection|mix|series)\/(\d+)/)?.[1];
         if (!mixId && current?.kind === 'post') mixId = String((await awemeDetail(current.id)).aweme_detail?.mix_info?.mix_id || '');
@@ -452,7 +451,7 @@ async function discoverPosts(platform: Platform, data: {page: string; kind: 'cre
         for await (const raw of mixPosts(mixId, new AbortController().signal)) {
             await pushPost({platform: 'dy', id: String(raw.aweme_id), href: raw.share_url || `https://www.douyin.com/video/${raw.aweme_id}`, kind: 'post', raw});
             count += 1;
-            if (entries.length >= max || stopBeforeAnchor || count >= max * 4) break;
+            if (entries.length >= max || stopped || count >= scanLimit) break;
         }
     } else {
         let authorContext = current?.kind === 'author' ? current : undefined;
@@ -477,12 +476,11 @@ async function discoverPosts(platform: Platform, data: {page: string; kind: 'cre
             }
         }
         if (!authorContext) throw new Error('未识别到创作者主页，请传入主页 URL');
-        const mode = max >= 5000 ? 'all' : 'limit';
         let count = 0;
-        for await (const candidate of authorPosts(authorContext, mode, max, new AbortController().signal)) {
+        for await (const candidate of authorPosts(authorContext, 'limit', scanLimit, new AbortController().signal)) {
             await pushPost(candidate);
             count += 1;
-            if (entries.length >= max || stopBeforeAnchor || count >= max * 4) break;
+            if (entries.length >= max || stopped || count >= scanLimit) break;
         }
         pages = Math.max(1, Math.ceil(count / 20));
     }

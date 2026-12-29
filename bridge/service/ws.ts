@@ -471,6 +471,12 @@ export class ChromeBridgeServer extends EventEmitter {
             clearTimeout(pending.timer);
             pending.reject(err);
         }
+        if (this.activeDiscovery) {
+            const pending = this.activeDiscovery;
+            this.activeDiscovery = null;
+            clearTimeout(pending.timer);
+            pending.reject(err);
+        }
         if (this.activeFetch) {
             this.abortActiveFetch(err);
         }
@@ -627,6 +633,10 @@ export class ChromeBridgeServer extends EventEmitter {
                 }));
                 return;
             }
+            if (this.activeDiscovery && matchesDiscovery(this.activeDiscovery.binding, msg)) {
+                this.activeDiscovery.reject(new ChromeRequestError(msg.reason, 'Chrome archive discovery failed'));
+                return;
+            }
             if (this.activeComments && bindingMatches(this.activeComments.binding, msg)) {
                 const pending = this.activeComments;
                 this.activeComments = null;
@@ -764,7 +774,7 @@ export class ChromeBridgeServer extends EventEmitter {
         });
     }
 
-    sendRelease(binding: Binding): void {
+    sendRelease(binding: Binding | DiscoverBinding): void {
         if (this.session && this.session.ws.readyState === WebSocket.OPEN) {
             this.sendJson(this.session.ws, { ...binding, type: 'release' });
         }
@@ -806,18 +816,28 @@ export class ChromeBridgeServer extends EventEmitter {
         }
     }
 
-    async inspectWork(params: {taskId: string; platform: Platform; expectedId: string; page: string}): Promise<WorkMetadata> {
+    async inspectWork(params: {taskId: string; platform: Platform; expectedId: string; page: string; signal?: AbortSignal}): Promise<WorkMetadata> {
+        params.signal?.throwIfAborted();
         if (!isAllowedPageUrl(params.page, params.platform)) throw new BridgeError('invalid_page', 'Page URL is outside allowed platform boundaries');
         if (!this.connected || !this.session) throw new ChromeRequestError('offline', 'Chrome extension is offline');
         if (this.busy) throw new BridgeError('chrome_busy', 'Another Chrome request is already in progress');
         this.busy = true;
         this.generation += 1;
         const binding: Binding = {requestId: crypto.randomUUID(), taskId: params.taskId, platform: params.platform, expectedId: params.expectedId, generation: this.generation};
+        const cancel = () => {
+            if (this.activeResolve?.binding.requestId !== binding.requestId) return;
+            const pending = this.activeResolve;
+            this.activeResolve = null;
+            clearTimeout(pending.timer);
+            pending.reject(new BridgeError('cancelled', 'Discovery client disconnected'));
+        };
+        params.signal?.addEventListener('abort', cancel, {once: true});
         try {
             const resolved = await this.performResolve(binding, params.page);
             if (!resolved.workMetadata) throw new BridgeError('metadata_unavailable', '扩展未返回完整作品元数据');
             return resolved.workMetadata;
         } finally {
+            params.signal?.removeEventListener('abort', cancel);
             this.sendRelease(binding);
             this.busy = false;
         }
@@ -886,6 +906,7 @@ export class ChromeBridgeServer extends EventEmitter {
         taskId: string;
         platform: Platform;
         page: string;
+        signal?: AbortSignal;
         kind: 'creator'|'collection'|'series'|'mixed';
         limit: number;
         since?: number;
@@ -897,6 +918,7 @@ export class ChromeBridgeServer extends EventEmitter {
         keywords?: string[];
         contentType?: 'video'|'image';
     }): Promise<DiscoverReadResult> {
+        params.signal?.throwIfAborted();
         if (!isAllowedPageUrl(params.page, params.platform)) {
             throw new BridgeError('invalid_page', 'Discovery URL is outside allowed platform boundaries');
         }
@@ -910,6 +932,12 @@ export class ChromeBridgeServer extends EventEmitter {
             platform: params.platform,
             generation: this.generation,
         };
+        const cancel = () => {
+            if (this.activeDiscovery?.binding.requestId === binding.requestId) {
+                this.activeDiscovery.reject(new BridgeError('cancelled', 'Discovery client disconnected'));
+            }
+        };
+        params.signal?.addEventListener('abort', cancel, {once: true});
         try {
             const ws = this.session.ws;
             return await new Promise<DiscoverReadResult>((resolve, reject) => {
@@ -944,7 +972,13 @@ export class ChromeBridgeServer extends EventEmitter {
                 });
             });
         } finally {
+            params.signal?.removeEventListener('abort', cancel);
+            if (this.activeDiscovery?.binding.requestId === binding.requestId) {
+                clearTimeout(this.activeDiscovery.timer);
+                this.activeDiscovery = null;
+            }
             this.busy = false;
+            this.sendRelease(binding);
         }
     }
 

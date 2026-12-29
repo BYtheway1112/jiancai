@@ -100,6 +100,8 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
         {
             url: z.string().trim().min(1).max(4096).optional(),
             sourceRef: safeAliasSchema.optional(),
+            allowSilent: z.boolean().optional(),
+            forceRedownload: z.boolean().optional(),
             expectedId: z.string().trim().min(1).max(64).optional(),
             output: safeAliasSchema.optional(),
             agentId: safeActorSchema.optional(),
@@ -333,9 +335,9 @@ export function createMcpServer(caller: ToolCaller = (method, args) => ipcCall(m
 
     register(
         'discover_archive_manifest',
-        'Open an authorized creator homepage, Douyin collection or series page through the paired browser, paginate a bounded set of works, apply optional filters, and write a resumable manifest. Discovery never starts downloads.',
+        'Open an authorized creator homepage, Douyin collection or series page through the paired browser, paginate a bounded set of works, apply optional filters, and write a resumable manifest. Provide url or fromWorkUrl. afterWorkId selects newer works, beforeWorkId selects older works. Discovery never starts downloads.',
         {
-            url: z.string().trim().min(1).max(4096),
+            url: z.string().trim().min(1).max(4096).optional(),
             fromWorkUrl: z.string().trim().min(1).max(4096).optional(),
             scope: z.enum(['creator', 'collection']).optional(),
             kind: z.enum(['creator', 'collection', 'series', 'mixed']).optional(),

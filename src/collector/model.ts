@@ -33,7 +33,7 @@ function canonicalUrl(value: string, platform: Platform): string {
 }
 function hashtagsFromText(value: unknown): string[] {
  const text = String(value || '');
- return [...new Set([...text.matchAll(/#([^#\s\n]+)/g)].map(m => m[1]).filter(Boolean))];
+ return [...new Set([...text.matchAll(/#([^#\s\n]+)/g)].map(m => m[1].replace(/\[话题\]$/, '').trim()).filter(Boolean))];
 }
 function first(v:any): string | undefined { return url(v?.url_list?.[0] || v?.url_default || v?.url_pre || v?.info_list?.find((x:any)=>x.image_scene==='WB_DFT')?.url || v?.info_list?.[0]?.url || v?.url); }
 function isDouyinPlaybackEndpoint(value:string): boolean {
@@ -113,7 +113,7 @@ export function normalize(platform:Platform, raw:any, source:string, author?:any
  const description = platform === 'xhs' ? String(fields['笔记内容'] || '') : String(fields['视频描述'] || '');
  const title = platform === 'xhs' ? String(fields['笔记标题'] || '') : String(fields['视频描述'] || '').split('\n')[0].trim();
  const hashtags = platform === 'xhs'
-  ? [...new Set([...(Array.isArray(fields['笔记话题']) ? fields['笔记话题'] as string[] : []), ...hashtagsFromText(description)])]
+  ? [...new Set([...(Array.isArray(fields['笔记话题']) ? fields['笔记话题'] as string[] : []), ...hashtagsFromText(description)].map(tag => tag.trim().replace(/\[话题\]$/, '').trim()).filter(Boolean))]
   : [...new Set([...(Array.isArray(fields['视频话题']) ? fields['视频话题'] as string[] : []), ...hashtagsFromText(description)])];
  const publishedAt = numberValue(fields['发布时间']) ?? null;
  const authorName = String(platform === 'xhs' ? fields['博主昵称'] || '' : fields['达人昵称'] || '');
@@ -124,7 +124,8 @@ export function normalize(platform:Platform, raw:any, source:string, author?:any
   canonicalUrl: canonicalUrl(source, platform), mediaType: platform === 'xhs' ? (fields['笔记类型'] === '图文' ? 'image_gallery' : 'video') : (fields['视频类型'] === '图集' ? 'image_gallery' : 'video'),
   title, desc: description, hashtags, publishedAt, publishedAtIso: publishedAt ? new Date(publishedAt).toISOString() : null,
   author: {name: authorName, id: authorId, ...(platform === 'dy' ? {secUid: String(raw.author?.sec_uid || author?.sec_uid || '') || null} : {}), profileUrl},
-  collection: platform === 'dy' && (raw.mix_info?.mix_id || raw.mix_info?.mix_name) ? {id: String(raw.mix_info.mix_id || '') || null, title: String(raw.mix_info.mix_name || '') || null} : null,
+  collection: platform === 'dy' && (raw.mix_info?.mix_id || raw.mix_info?.mix_name) ? {id: String(raw.mix_info.mix_id || '') || null, title: String(raw.mix_info.mix_name || '') || null,
+   ...(/^\d+$/.test(String(raw.mix_info.mix_id)) ? {url: `https://www.douyin.com/collection/${raw.mix_info.mix_id}`} : {})} : null,
   ...(platform === 'xhs' && fields['图片数量'] !== undefined ? {imageCount: Number(fields['图片数量'])} : {}),
   ...(platform === 'dy' && fields['图片数量'] !== undefined ? {imageCount: Number(fields['图片数量'])} : {}),
  };

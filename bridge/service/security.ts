@@ -615,8 +615,10 @@ export function extractPageId(raw: string, platform: Platform): string | undefin
     if (platform === 'xhs' && host === 'www.xiaohongshu.com') {
         const m1 = /^\/(?:explore|discovery\/item)\/([A-Za-z0-9_-]{8,64})\/?$/.exec(u.pathname);
         if (m1) return m1[1];
-        const m2 = /^\/user\/profile\/[A-Za-z0-9_-]{1,64}\/([A-Za-z0-9_-]{8,64})\/?$/.exec(u.pathname);
+        const m2 = /^\/user\/profile\/([A-Za-z0-9_-]{8,64})\/?$/.exec(u.pathname);
         if (m2) return m2[1];
+        const m3 = /^\/user\/profile\/[A-Za-z0-9_-]{1,64}\/([A-Za-z0-9_-]{8,64})\/?$/.exec(u.pathname);
+        if (m3) return m3[1];
     }
     if (platform === 'dy' && (host === 'www.douyin.com' || host === 'www.iesdouyin.com')) {
         const m1 = /^\/(?:video|note|share\/video|share\/note)\/(\d{10,30})\/?$/.exec(u.pathname);

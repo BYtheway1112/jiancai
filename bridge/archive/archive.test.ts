@@ -807,3 +807,22 @@ test('flat manifest entries are only candidates and history is read-only', async
         assert.equal(await reusable(root,candidate),false);
     });
 });
+
+test('v0.9.0 report rewrite preserves image child manifest records and media conversion metadata', async () => {
+    await withTempDir(async root => {
+        const media = {bytes: 12, sha256: 'a'.repeat(64), duration: 0, width: 32, height: 24, videoCodec: '', ext: 'png', sourceFormat: 'webp', realFormat: 'png', convertedFromWebp: true};
+        const parent: Entry = {platform: 'xhs', sheet: '归档清单', row: 1, id: 'a'.repeat(24), key: 'xiaohongshu:' + 'a'.repeat(24), title: '图集', author: '作者', status: 'downloaded', relativePath: '图文/小红书/图集/image-01.png', media};
+        const child: Entry = {...parent, key: parent.key + ':image-2', relativePath: '图文/小红书/图集/image-02.png', media: {...media, sha256: 'b'.repeat(64)}};
+        await mkdir(root, {recursive: true});
+        await mkdir(path.dirname(path.join(root, child.relativePath!)), {recursive: true});
+        await writeFile(path.join(root, child.relativePath!), Buffer.alloc(12));
+        await append(root, child);
+        await reports(root, [parent]);
+        const lines = (await readFile(path.join(root, 'manifest.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+        const savedChild = lines.find((line: any) => line.key.endsWith(':image-2'));
+        assert.ok(savedChild);
+        assert.equal(savedChild.media.convertedFromWebp, true);
+        assert.equal(savedChild.media.realFormat, 'png');
+        assert.equal(savedChild.media.width, 32);
+    });
+});

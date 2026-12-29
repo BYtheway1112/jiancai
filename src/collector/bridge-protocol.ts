@@ -6,7 +6,7 @@ export function pageId(platform: Platform, page: string): string | undefined {
         const u = new URL(page);
         if (u.username || u.password || u.protocol !== 'https:' || u.port) return;
         if (platform === 'xhs' && u.hostname === 'www.xiaohongshu.com')
-            return u.pathname.match(/^\/(?:explore|discovery\/item|user\/profile\/[\da-f]{24})\/([\da-f]{24})\/?$/)?.[1];
+            return u.pathname.match(/^\/(?:explore|discovery\/item|user\/profile\/[\da-f]{24})\/([\da-f]{24})\/?$/i)?.[1];
         if (platform !== 'dy' || u.hostname !== 'www.douyin.com') return;
         const path = u.pathname.match(/^\/(?:video|note)\/(\d{1,24})\/?$/)?.[1];
         const ids = u.searchParams.getAll('modal_id');
@@ -159,7 +159,7 @@ export interface BridgeEnv {
     };
     readPage(tabId: number, id: string): Promise<PageReadResult | undefined>;
     readComments?(tabId: number, id: string, page: string, limit: number, includeReplies: boolean): Promise<CommentReadResult | {reason: Failure} | undefined>;
-    readDiscover?(tabId: number, page: string, kind: DiscoverRequest['kind'], limit: number, since?: number, until?: number, afterWorkId?: string, beforeWorkId?: string, keyword?: string, excludeIds?: string[], keywords?: string[], contentType?: 'video'|'image'|'all'): Promise<DiscoverReadResult | undefined>;
+    readDiscover?(tabId: number, page: string, kind: DiscoverRequest['kind'], limit: number, since?: number, until?: number, afterWorkId?: string, beforeWorkId?: string, keyword?: string, excludeIds?: string[], keywords?: string[], contentType?: 'video'|'image'|'all'): Promise<DiscoverReadResult | {reason: Failure} | undefined>;
     syncComments?(data: Extract<FromService, {type:'sync_comments'}>): Promise<Record<string, unknown>>;
     pollIntervalMs?: number;
     maxPollRounds?: number;
@@ -436,6 +436,7 @@ export function createBridgeRuntime(env: BridgeEnv) {
                     const afterCheck = this.owns(afterTab);
                     if (!afterCheck.ok) return this.fail(afterCheck.reason, undefined, afterCheck.detail);
                     if (!result) continue;
+                    if ('reason' in result) return this.fail(result.reason);
                     clearTimeout(this.timeout);
                     const batches: DiscoverReadResult['entries'][] = [];
                     let batch: DiscoverReadResult['entries'] = [];

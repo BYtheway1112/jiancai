@@ -46,7 +46,7 @@ import {
     type PairingState,
 } from './security.js';
 import { ChromeBridgeServer } from './ws.js';
-import { sanitizedPageUrl, extractUrlFromText } from '../archive/url.js';
+import { sanitizedPageUrl, extractUrlFromText, parsePlatformPageUrl } from '../archive/url.js';
 import { ensureSafeRoot } from '../archive/index.js';
 import {
     ensureAuthorizedDirectory,
@@ -773,9 +773,11 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
             workId: string,
             archive: Archive,
             excludeTaskId?: string,
+            allowSilent = false,
         ): Promise<ExistingWorkMatch | undefined> => {
             const candidates = store!.findExistingWorkCandidates(platform, workId, excludeTaskId);
             for (const cand of candidates) {
+                if (!allowSilent && cand.item.entry.audioStatus === 'silent_allowed') continue;
                 const st = cand.item.entry.status;
                 if (st === 'downloaded' || st === 'reused') {
                     if (!(await archive.reusable(cand.task.outputDir, cand.item.entry))) {
@@ -971,55 +973,49 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
             };
         };
 
-        const discoverArchiveManifest = async (args: Record<string, unknown>): Promise<unknown> => {
-            const rawUrl = String(args.url || '');
-            const archive = await getArchive();
-            let normalizedUrl = rawUrl;
-            try { normalizedUrl = extractUrlFromText(rawUrl) || rawUrl; } catch { /* parseSourceStrict below returns safe error */ }
-            let parsed: URL;
-            try { parsed = new URL(normalizedUrl); } catch {
-                const row = parseSourceStrict(archive, rawUrl);
-                if (!row.page) throw new BridgeError('invalid_url', '发现入口 URL 无效');
-                normalizedUrl = row.page;
-                parsed = new URL(normalizedUrl);
-            }
-            const initialPlatform: Platform = parsed.hostname.toLowerCase().includes('xiaohongshu') || parsed.hostname.toLowerCase().includes('xhslink') ? 'xhs' : 'dy';
-            let platform = initialPlatform;
-            let page = parsed.toString();
-            const kind = (args.kind === 'creator' || args.kind === 'collection' || args.kind === 'series' || args.kind === 'mixed') ? args.kind : 'mixed';
+        const discoverArchiveManifest = async (args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> => {
+            const raw = String(args.fromWorkUrl || args.url || '');
+            const url = extractUrlFromText(raw) || raw;
+            const work = parsePlatformPageUrl(url);
+            if (args.fromWorkUrl && !work) throw new BridgeError('unsupported', 'fromWorkUrl 必须是作品链接或分享口令');
+            const row = work ? await parseSourceWithShortLink(await getArchive(), raw, undefined, options.fetchFn) : undefined;
+            if (row && (!row.id || !row.page)) throw new BridgeError('unsupported', '无法识别作品链接');
+            const platform: Platform = row?.platform ?? (isAllowedPageUrl(url, 'xhs') ? 'xhs' : 'dy');
+            const wantsCollection = args.scope === 'collection' || (!args.scope && (args.kind === 'collection' || args.kind === 'series'));
+            const kind = wantsCollection ? (args.kind === 'series' ? 'series' : 'collection')
+                : !row && !args.scope && platform === 'dy' && isAllowedPageUrl(url, platform) && /^\/(?:collection|mix|series)\//.test(new URL(url).pathname)
+                    ? 'collection' : 'creator';
+            const requireList = (page: string) => {
+                if (isAllowedPageUrl(page, platform)) {
+                    const target = new URL(page);
+                    const valid = kind === 'creator'
+                        ? platform === 'xhs' ? /^\/user\/profile\/[\da-f]{24}\/?$/i.test(target.pathname)
+                            : /^\/user\/MS4w[\w-]+\/?$/.test(target.pathname) && !target.searchParams.has('modal_id')
+                        : platform === 'dy' && /^\/(?:collection|mix|series)\/\d+\/?$/.test(target.pathname);
+                    if (valid) return page;
+                }
+                throw new BridgeError('invalid_page', '需要有效的作者主页、合集或系列 URL');
+            };
+            if (!row) requireList(url);
             const config = await getConfig();
             const outputAlias = typeof args.output === 'string' ? args.output : defaultOutputAlias(config, 'single');
             const taskId = `discover-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-            const fromWorkRaw = typeof args.fromWorkUrl === 'string' ? args.fromWorkUrl : undefined;
-            const requestedScope = args.scope === 'collection' ? 'collection' : args.scope === 'creator' ? 'creator' : undefined;
-            const sourceLooksLikeWork = Boolean((() => {
-                try {
-                    const candidate = new URL(page);
-                    return /\/(?:video|note)\/\d{6,24}(?:\/|$)/.test(candidate.pathname) || candidate.searchParams.has('modal_id');
-                } catch { return false; }
-            })());
-            const workEntry = fromWorkRaw || (sourceLooksLikeWork && requestedScope ? rawUrl : undefined);
+            signal?.throwIfAborted();
             const result = await withDirectBrowserLease({
                 holderKind: 'discover_archive_manifest',
                 holderTaskId: taskId,
                 agentId: typeof args.agentId === 'string' ? args.agentId : undefined,
                 owner: typeof args.owner === 'string' ? args.owner : undefined,
             }, async () => {
-                if (workEntry) {
-                    const workRow = await parseSourceWithShortLink(archive, workEntry, typeof args.expectedId === 'string' ? args.expectedId : undefined, options.fetchFn);
-                    if (!workRow.id || !workRow.page) throw new BridgeError('unsupported', 'fromWorkUrl 必须是作品链接或包含作品 ID 的分享口令');
-                    const metadata = await chrome!.inspectWork({taskId: `${taskId}-inspect`, platform: workRow.platform, expectedId: workRow.id, page: workRow.page});
-                    const target = requestedScope === 'collection' ? metadata.collection?.url : metadata.author.profileUrl;
-                    if (!target) throw new BridgeError('metadata_unavailable', requestedScope === 'collection' ? '作品未返回可用合集链接' : '作品未返回可用作者主页链接');
+                let page = url;
+                if (row?.id && row.page) {
+                    const metadata = await chrome!.inspectWork({taskId: `${taskId}-inspect`, platform, expectedId: row.id, page: row.page, signal});
+                    const target = wantsCollection ? metadata.collection?.url : metadata.author.profileUrl;
+                    if (!target) throw new BridgeError('metadata_unavailable', wantsCollection ? '作品未返回可用合集链接' : '作品未返回可用作者主页链接');
                     page = target;
-                    platform = metadata.platform;
                 }
-                if (!isAllowedPageUrl(page, platform)) throw new BridgeError('invalid_page', '主页、合集或系列 URL 不在支持范围内');
                 return chrome!.discoverArchive({
-                    taskId,
-                    platform,
-                    page,
-                    kind: workEntry ? (requestedScope === 'collection' ? 'collection' : 'creator') : kind,
+                    taskId, platform, page: requireList(page), kind, signal,
                     limit: typeof args.limit === 'number' ? args.limit : 20,
                     ...(typeof args.since === 'number' ? {since: args.since} : {}),
                     ...(typeof args.until === 'number' ? {until: args.until} : {}),
@@ -1153,7 +1149,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
             }));
         };
 
-        const handleMethod = async (method: Method, args: Record<string, unknown>): Promise<unknown> => {
+        const handleMethod = async (method: Method, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> => {
             switch (method) {
                 case 'jiancai_status': {
                     const config = await getConfig();
@@ -1309,6 +1305,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                             sourceRef: sourceRef ?? null,
                             outputAliasRoot: aliasRoot,
                             forceRedownload: args.forceRedownload === true,
+                            allowSilent: args.allowSilent === true,
                         });
 
                         // 1. Preserve existing full-task dedupKey behavior first (including need_source recovery)
@@ -1350,7 +1347,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                         }
 
                         if (row.id && args.forceRedownload !== true) {
-                            const existing = await findValidExistingWork(row.platform, row.id, archive);
+                            const existing = await findValidExistingWork(row.platform, row.id, archive, undefined, args.allowSilent === true);
                             if (existing) {
                                 return {
                                     taskId: existing.task.taskId,
@@ -1419,7 +1416,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                     const requestedMode = args.mediaMode === 'video' || args.mediaMode === 'image' ? args.mediaMode : 'auto';
                     const mediaType = requestedMode === 'image' ? 'image_gallery' : requestedMode === 'video' ? 'video' : undefined;
                     const prepared: Row = {...row, ...(mediaType ? {mediaType} : {})};
-                    const dedupKey = computeDedupKey({kind: 'download_media', workKey: row.key, outputDir: aliasRoot, mediaMode: requestedMode, forceRedownload: args.forceRedownload === true});
+                    const dedupKey = computeDedupKey({kind: 'download_media', workKey: row.key, outputDir: aliasRoot, mediaMode: requestedMode, forceRedownload: args.forceRedownload === true, allowSilent: args.allowSilent === true});
                     const taskOutputDir = computeSingleTaskDir(aliasRoot, row.key, dedupKey);
                     const {task, duplicate, totalRows} = store!.createTaskOrGetDuplicate({kind: 'download_media', outputAlias: alias, outputAliasRoot: aliasRoot, outputDir: taskOutputDir, dedupKey, agentId: typeof args.agentId === 'string' ? args.agentId : undefined, owner: typeof args.owner === 'string' ? args.owner : undefined, forceRedownload: args.forceRedownload === true, allowSilent: args.allowSilent === true, convertWebpToPng: args.convertWebpToPng !== false, rows: [prepared]});
                     if (!duplicate) { scheduler.setTransientSources(task.taskId, [prepared]); scheduler.enqueue(task.taskId); }
@@ -1429,7 +1426,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                 case 'extract_comments': return extractComments(args, false);
                 case 'resume_comments': return extractComments(args, true);
                 case 'inspect_work': return inspectWork(args);
-                case 'discover_archive_manifest': return discoverArchiveManifest(args);
+                case 'discover_archive_manifest': return discoverArchiveManifest(args, signal);
                 case 'sync_comments_feishu': return syncCommentsFeishu(args);
 
                 case 'filter_comments': {
@@ -1518,6 +1515,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                         selection: selection ?? null,
                         outputDir: aliasRoot,
                         forceRedownload: args.forceRedownload === true,
+                        allowSilent: args.allowSilent === true,
                     });
                     const existingExact = store!.getTaskByDedupKey(dedupKey);
                     if (!dryRun && existingExact) {
@@ -1590,7 +1588,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                             let singleTaskId: string | null = null;
                             let allMatchedSameTask = true;
                             for (const r of rows) {
-                                const m = await findValidExistingWork(r.platform, r.id!, archive);
+                                const m = await findValidExistingWork(r.platform, r.id!, archive, undefined, args.allowSilent === true);
                                 if (!m) {
                                     allMatchedSameTask = false;
                                     break;
@@ -1683,7 +1681,7 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
                     const built = await readManifestRows(manifestPath, config, archive, selectedIndices);
                     const rows = requestedType === 'image' ? built.imageRows : requestedType === 'all' ? [...built.rows, ...built.imageRows] : built.rows;
                     const skippedNonVideo = requestedType === 'video' ? built.skippedNonVideo + built.imageRows.length : 0;
-                    const dedupKey = computeDedupKey({kind: 'archive_manifest', manifestSha256: beforeRead, indices: selectedIndices.length ? selectedIndices : null, contentType: requestedType, outputDir: aliasRoot, forceRedownload: args.forceRedownload === true});
+                    const dedupKey = computeDedupKey({kind: 'archive_manifest', manifestSha256: beforeRead, indices: selectedIndices.length ? selectedIndices : null, contentType: requestedType, outputDir: aliasRoot, forceRedownload: args.forceRedownload === true, allowSilent: args.allowSilent === true});
                     let dir = selectBatchOutputDir(alias, aliasRoot, dedupKey);
                     let preflight = await runPreflight(rows, dir, config, archive);
                     const summary = {

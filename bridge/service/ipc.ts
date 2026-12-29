@@ -11,7 +11,7 @@ function isNamedPipePath(value: string): boolean {
     return value.startsWith('\\\\.\\pipe\\');
 }
 
-export type IpcHandler = (method: Method, args: Record<string, unknown>) => Promise<unknown>;
+export type IpcHandler = (method: Method, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
 
 export type IpcResponseEnvelope =
     | { id: string; ok: true; result: unknown }
@@ -152,8 +152,15 @@ export class IpcServer {
                 const field = issue?.path?.length ? `${issue.path.join('.')}: ` : '';
                 throw new BridgeError('invalid_args', `${field}${issue?.message ?? 'Invalid arguments'}`);
             }
-            const result = await this.handler(method, validated.data as Record<string, unknown>);
-            this.writeResponse(socket, { id: reqId, ok: true, result });
+            const controller = new AbortController();
+            const cancel = () => controller.abort();
+            socket.once('close', cancel);
+            try {
+                const result = await this.handler(method, validated.data as Record<string, unknown>, controller.signal);
+                this.writeResponse(socket, { id: reqId, ok: true, result });
+            } finally {
+                socket.off('close', cancel);
+            }
         } catch (err: unknown) {
             this.writeResponse(socket, { id: reqId, ok: false, error: safeError(err) });
         }

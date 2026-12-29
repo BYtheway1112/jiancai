@@ -185,6 +185,9 @@ function parseManifestLine(line: string): Entry | undefined {
             videoCodec: typeof mediaObj.videoCodec === 'string' ? mediaObj.videoCodec : '',
             ...(typeof mediaObj.audioCodec === 'string' ? { audioCodec: mediaObj.audioCodec } : {}),
             ext: typeof mediaObj.ext === 'string' ? mediaObj.ext : path.extname(relativePath).replace(/^\./, '') || 'mp4',
+            ...(typeof mediaObj.sourceFormat === 'string' ? { sourceFormat: mediaObj.sourceFormat } : {}),
+            ...(typeof mediaObj.realFormat === 'string' ? { realFormat: mediaObj.realFormat } : {}),
+            ...(typeof mediaObj.convertedFromWebp === 'boolean' ? { convertedFromWebp: mediaObj.convertedFromWebp } : {}),
         };
 
         const sheet = typeof obj.sheet === 'string' ? obj.sheet : 'legacy';
@@ -212,6 +215,9 @@ function parseManifestLine(line: string): Entry | undefined {
             ...(typeof obj.rounds === 'number' ? { rounds: obj.rounds } : {}),
             ...(typeof obj.duration === 'number' ? { duration: obj.duration } : {}),
             ...(typeof obj.hasAudio === 'boolean' ? { hasAudio: obj.hasAudio } : {}),
+            ...(obj.metadata && typeof obj.metadata === 'object' ? { metadata: obj.metadata as Entry['metadata'] } : {}),
+            ...(typeof obj.audioStatus === 'string' ? { audioStatus: obj.audioStatus as Entry['audioStatus'] } : {}),
+            ...(typeof obj.reasonDetail === 'string' ? { reasonDetail: obj.reasonDetail } : {}),
         });
     } catch {
         return undefined;
@@ -511,9 +517,16 @@ export async function reports(
     opts?: { forceFallback?: boolean },
 ): Promise<Reports> {
     const sanitized = entries.map(sanitizeEntryForPersist);
+    let preservedChildren: Entry[] = [];
+    try {
+        const prior = await history(root);
+        const parentKeys = new Set(sanitized.map(e => e.key.replace(/:image-\d+$/, '')));
+        preservedChildren = prior.filter(e => /:image-\d+$/.test(e.key) && parentKeys.has(e.key.replace(/:image-\d+$/, '')));
+    } catch { /* a missing or malformed prior report does not block rewriting */ }
+    const merged = [...sanitized, ...preservedChildren.filter(child => !sanitized.some(e => e.key === child.key))];
 
     // 1. Atomically rewrite manifest.jsonl via exclusive random temp file
-    const manifestBody = sanitized.map((e) => JSON.stringify(e)).join('\n') + (sanitized.length ? '\n' : '');
+    const manifestBody = merged.map((e) => JSON.stringify(e)).join('\n') + (merged.length ? '\n' : '');
     await atomicWriteSafeFile(root, MANIFEST_FILE, manifestBody);
 
     // 2. Write index workbook (fallback to BOM CSV on serialization/write failure, never on security error)

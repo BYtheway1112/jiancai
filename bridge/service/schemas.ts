@@ -230,7 +230,7 @@ export const archiveManifestArgsSchema = z.object({
 }).strict();
 
 export const discoverArchiveManifestArgsSchema = z.object({
-    url: z.string().trim().min(1).max(4096),
+    url: z.string().trim().min(1).max(4096).optional(),
     fromWorkUrl: z.string().trim().min(1).max(4096).optional(),
     scope: z.enum(['creator', 'collection']).optional(),
     kind: z.enum(['creator', 'collection', 'series', 'mixed']).optional(),
@@ -246,7 +246,9 @@ export const discoverArchiveManifestArgsSchema = z.object({
     output: safeAliasSchema.optional(),
     agentId: safeActorSchema.optional(),
     owner: safeActorSchema.optional(),
-}).strict().refine(data => data.since === undefined || data.until === undefined || data.since <= data.until, {
+}).strict().refine(data => data.url || data.fromWorkUrl, {
+    message: 'url or fromWorkUrl is required',
+}).refine(data => data.since === undefined || data.until === undefined || data.since <= data.until, {
     message: 'since must be earlier than or equal to until',
 });
 

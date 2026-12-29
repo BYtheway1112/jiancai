@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { after, before, describe, it } from 'node:test';
+import { after, before, describe, it, test } from 'node:test';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import WebSocket from 'ws';
@@ -14,6 +14,7 @@ import { createDaemon } from '../service/daemon.js';
 import { computeHmacProof, generateNonce } from '../service/security.js';
 import { downloadDirectToPart, resolveShortLink, type FetchFn } from './network.js';
 import { computeDedupKey, JobStore } from './store.js';
+import { canReuseAudio, shouldEnterImageDirectBranch } from './scheduler.js';
 
 const execFileAsync = promisify(execFile);
 const EXT_ID = 'cccccccccccccccccccccccccccccccc';
@@ -217,6 +218,8 @@ async function attachMockChrome(
     });
     return ws;
 }
+
+test('v0.9.0 scheduler guards image resolution and silent reuse',()=>{assert.equal(shouldEnterImageDirectBranch('image_gallery',undefined),false);assert.equal(shouldEnterImageDirectBranch('image_gallery',[]),false);assert.equal(shouldEnterImageDirectBranch('image_gallery',['https://x']),true);assert.equal(canReuseAudio(false,'silent_allowed'),false);assert.equal(canReuseAudio(true,'silent_allowed'),true);assert.equal(canReuseAudio(false,'verified'),true);});
 
 describe('bridge/jobs: streaming downloader, scheduler, reconciliation, faults & large-batch benchmark', () => {
     let tmpRoot: string;

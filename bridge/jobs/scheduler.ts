@@ -75,6 +75,13 @@ function escapeRegExp(s: string): string {
     return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+export function canReuseAudio(taskAllowSilent: boolean, audioStatus?: Entry['audioStatus'] | null): boolean {
+    return taskAllowSilent || audioStatus !== 'silent_allowed';
+}
+export function shouldEnterImageDirectBranch(mediaType: Row['mediaType'] | undefined, mediaUrls?: string[]): boolean {
+    return mediaType === 'image_gallery' && Boolean(mediaUrls?.length);
+}
+
 function isReusableWorkKey(entry: { platform: Platform; id?: string; key: string }): boolean {
     if (!entry.id) return false;
     return entry.key === (entry.platform === 'dy' ? 'douyin:' : 'xiaohongshu:') + entry.id;
@@ -934,7 +941,7 @@ export class JobScheduler extends EventEmitter {
         // invalidated on any missing, size-mismatched, or hash-mismatched source.
         if (!task.forceRedownload && isReusableWorkKey(entry) && (task.kind === 'archive_manifest' || task.kind === 'archive_excel' || task.kind === 'download_media' || task.kind === 'download_video')) {
             const cached = this.options.store.getMediaCache(entry.key);
-            if (cached && (task.allowSilent || cached.audioStatus !== 'silent_allowed')) {
+            if (cached && canReuseAudio(task.allowSilent === true, cached.audioStatus)) {
                 try {
                     const st = await fsp.lstat(cached.filePath);
                     const hash = st.isFile() && st.size === cached.bytes ? await sha256File(cached.filePath) : '';
@@ -958,7 +965,7 @@ export class JobScheduler extends EventEmitter {
         if (!task.forceRedownload && isReusableWorkKey(entry)) {
             const batchReuse = batchByKey.get(entry.key);
             if (batchReuse && batchReuse.relativePath && batchReuse.media) {
-                if (await archive.reusable(task.outputDir, batchReuse)) {
+                if (canReuseAudio(task.allowSilent === true, batchReuse.audioStatus) && await archive.reusable(task.outputDir, batchReuse)) {
                     await this.markReused(taskId, item.idx, batchReuse, task.outputDir, archive);
                     return;
                 }
@@ -970,7 +977,7 @@ export class JobScheduler extends EventEmitter {
         if (!task.forceRedownload && isReusableWorkKey(entry)) {
             const histCandidates = historyByKey.get(entry.key) ?? [];
             for (const cand of histCandidates) {
-                if (await this.verifyHistoricalCandidate(task.outputDir, cand, rowForArchive, archive, config)) {
+                if (canReuseAudio(task.allowSilent === true, cand.audioStatus) && await this.verifyHistoricalCandidate(task.outputDir, cand, rowForArchive, archive, config)) {
                     await this.markReused(taskId, item.idx, cand, task.outputDir, archive);
                     batchByKey.set(entry.key, cand);
                     if (cand.media?.sha256) batchBySha.set(cand.media.sha256, cand);
@@ -980,7 +987,7 @@ export class JobScheduler extends EventEmitter {
         }
 
         // 2.5 Cross-task idempotency by (platform, work_id): never duplicate-download work already active or archived in another task
-        if (!task.forceRedownload && await this.skipIfCrossTaskDuplicate(taskId, item.idx, rowForArchive, task.outputDir, archive)) {
+        if (!task.forceRedownload && await this.skipIfCrossTaskDuplicate(taskId, item.idx, rowForArchive, task.outputDir, archive, task.allowSilent === true)) {
             return;
         }
 
@@ -994,7 +1001,7 @@ export class JobScheduler extends EventEmitter {
             return;
         }
 
-        if (rowForArchive.mediaType === 'image_gallery' || source?.mediaType === 'image_gallery') {
+        if (shouldEnterImageDirectBranch(rowForArchive.mediaType || source?.mediaType, mediaUrls)) {
             const urls = mediaUrls || [];
             if (!urls.length) {
                 this.options.store.updateItem(taskId, item.idx, {status: 'failed', reason: 'need_source', stage: 'resolve', advice: defaultAdviceForReason('need_source')});
@@ -1006,7 +1013,7 @@ export class JobScheduler extends EventEmitter {
                 for (let imageIndex = 0; imageIndex < urls.length; imageIndex += 1) {
                     const imageKey = `${entry.key}:image-${imageIndex + 1}`;
                     const cached = !task.forceRedownload ? this.options.store.getMediaCache(imageKey) : undefined;
-                    if (cached && (!task.allowSilent || cached.audioStatus !== 'silent_allowed')) {
+                    if (cached && canReuseAudio(task.allowSilent === true, cached.audioStatus)) {
                         try {
                             const cachedStat = await fsp.lstat(cached.filePath);
                             const cachedHash = cachedStat.isFile() && cachedStat.size === cached.bytes ? await sha256File(cached.filePath) : '';
@@ -1184,7 +1191,7 @@ export class JobScheduler extends EventEmitter {
                 const newKey = `${entry.platform === 'dy' ? 'douyin' : 'xiaohongshu'}:${hopRes.resolvedId}`;
                 rowForArchive.key = newKey;
                 this.options.store.updateItem(taskId, item.idx, { id: hopRes.resolvedId, key: newKey });
-                if (await this.skipIfCrossTaskDuplicate(taskId, item.idx, rowForArchive, task.outputDir, archive)) {
+                if (await this.skipIfCrossTaskDuplicate(taskId, item.idx, rowForArchive, task.outputDir, archive, task.allowSilent === true)) {
                     return;
                 }
             }
@@ -1297,7 +1304,7 @@ export class JobScheduler extends EventEmitter {
                                 for (let imageIndex = 0; imageIndex < urls.length; imageIndex += 1) {
                                     const imageKey = `${entry.key}:image-${imageIndex + 1}`;
                                     const cached = !task.forceRedownload ? this.options.store.getMediaCache(imageKey) : undefined;
-                                    if (cached) {
+                                    if (cached && canReuseAudio(task.allowSilent === true, cached.audioStatus)) {
                                         try {
                                             const cachedStat = await fsp.lstat(cached.filePath);
                                             const cachedHash = cachedStat.isFile() && cachedStat.size === cached.bytes ? await sha256File(cached.filePath) : '';
@@ -1646,14 +1653,14 @@ export class JobScheduler extends EventEmitter {
 
         // Same-SHA256 file sharing: prefer in-batch verified file, or re-verified historical file.
         const batchShaEntry = batchBySha.get(media.sha256);
-        if (batchShaEntry && batchShaEntry.relativePath && await archive.reusable(task.outputDir, batchShaEntry)) {
+        if (batchShaEntry && batchShaEntry.relativePath && canReuseAudio(task.allowSilent === true, batchShaEntry.audioStatus) && await archive.reusable(task.outputDir, batchShaEntry)) {
             await fsp.unlink(partPath).catch(() => {});
             await this.markReused(taskId, idx, batchShaEntry, task.outputDir, archive);
             if (isReusableWorkKey(row)) batchByKey.set(row.key, batchShaEntry);
             return { kind: 'committed' };
         }
         const histShaEntry = historyBySha.get(media.sha256);
-        if (histShaEntry && await this.verifyHistoricalCandidate(task.outputDir, histShaEntry, row, archive, config)) {
+        if (histShaEntry && canReuseAudio(task.allowSilent === true, histShaEntry.audioStatus) && await this.verifyHistoricalCandidate(task.outputDir, histShaEntry, row, archive, config)) {
             await fsp.unlink(partPath).catch(() => {});
             await this.markReused(taskId, idx, histShaEntry, task.outputDir, archive);
             if (isReusableWorkKey(row)) batchByKey.set(row.key, histShaEntry);
@@ -1719,11 +1726,13 @@ export class JobScheduler extends EventEmitter {
         row: Row,
         outputDir: string,
         archive: Archive,
+        allowSilent = false,
     ): Promise<boolean> {
         if (!row.id || !isReusableWorkKey(row)) return false;
         const candidates = this.options.store.findExistingWorkCandidates(row.platform, row.id, taskId);
         for (const cand of candidates) {
             const st = cand.item.entry.status;
+            if (!canReuseAudio(allowSilent, cand.item.entry.audioStatus)) continue;
             if (st === 'downloaded' || st === 'reused') {
                 if (!(await archive.reusable(cand.task.outputDir, cand.item.entry))) {
                     continue;

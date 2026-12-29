@@ -69,7 +69,7 @@ export function parsePlatformPageUrl(rawUrl: string): ParsedPageUrl | undefined 
         if (explore) {
             return { platform: 'xhs', id: explore[1], page: parsed.href, isShortLink: false };
         }
-        const profile = parsed.pathname.match(/^\/user\/profile\/[^/]+\/([\da-f]{24})(?:\/|$)/i);
+        const profile = parsed.pathname.match(/^\/user\/profile\/(?:[^/]+\/)?([\da-f]{24})(?:\/|$)/i);
         if (profile) {
             return { platform: 'xhs', id: profile[1], page: parsed.href, isShortLink: false };
         }
